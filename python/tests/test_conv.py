@@ -1475,13 +1475,36 @@ class TestConv(mlx_tests.MLXTestCase):
                             flip=flip,
                         )
 
-            # conv1d depthwise with padding also uses the 2D depthwise kernel
-            for C, k, stride in ((24, 3, 1), (40, 5, 2)):
-                x = mx.random.normal((2, 64, C)).astype(dtype)
+            # conv1d depthwise with padding and flip, stride and dilation
+            # fmt: off
+            shapes_1d = (
+                # L,   C,  k, stride, dilation, padding, flip
+                ( 64,  24,  3,      1,        1,  (1, 1), False),
+                ( 64,  40,  5,      2,        1,  (2, 2), False),
+                ( 64, 100,  4,      1,        1,  (3, 0),  True),
+                ( 64, 100,  4,      1,        1,  (0, 3), False),
+                ( 33,  16,  8,      1,        1,  (7, 2),  True),
+                (129,  64, 31,      1,        1, (15, 15), False),
+                (  5,   8,  9,      1,        1,  (8, 8),  True),
+                ( 10,   8,  3,      1,        1, (12, 12), False),
+                ( 40,  64,  5,      1,        2,  (2, 2), False),
+            )
+            # fmt: on
+            for L, C, k, stride, dilation, padding, flip in shapes_1d:
+                x = mx.random.normal((2, L, C)).astype(dtype)
                 w = (0.2 * mx.random.normal((C, k, 1))).astype(dtype)
-                with self.subTest(dtype=dtype, in_shape=x.shape, wt_shape=w.shape):
+                with self.subTest(
+                    dtype=dtype, in_shape=x.shape, k=k, padding=padding, flip=flip
+                ):
                     self.__assert_gpu_matches_cpu(
-                        mx.conv1d, x, w, stride=stride, padding=k // 2, groups=C
+                        mx.conv_general,
+                        x,
+                        w,
+                        stride=stride,
+                        padding=([padding[0]], [padding[1]]),
+                        kernel_dilation=dilation,
+                        groups=C,
+                        flip=flip,
                     )
 
         # Gradients with respect to the input and the weight
@@ -1499,6 +1522,39 @@ class TestConv(mlx_tests.MLXTestCase):
             _, grads_cpu = mx.vjp(lambda a, b: f(a, b, mx.cpu), [x, w], [cotan])
             for g_gpu, g_cpu in zip(grads_gpu, grads_cpu):
                 self.assertTrue(mx.allclose(g_gpu, g_cpu, atol=1e-4))
+
+        # conv1d gradients, N = 1 uses the depthwise kernel for the weight
+        for N, k, padding, flip in (
+            (2, 4, (0, 0), False),
+            (2, 4, (2, 2), False),
+            (2, 9, (4, 4), False),
+            (2, 3, (5, 5), False),
+            (1, 4, (0, 3), False),
+            (1, 9, (4, 4), True),
+            (2, 3, (4, 0), True),
+        ):
+            x = mx.random.normal((N, 50, 32))
+            w = mx.random.normal((32, k, 1))
+
+            def f(a, b, stream):
+                pad = ([padding[0]], [padding[1]])
+                return mx.conv_general(
+                    a, b, padding=pad, groups=32, flip=flip, stream=stream
+                )
+
+            cotan = mx.random.normal(f(x, w, mx.cpu).shape)
+            _, grads_gpu = mx.vjp(lambda a, b: f(a, b, mx.gpu), [x, w], [cotan])
+            _, grads_cpu = mx.vjp(lambda a, b: f(a, b, mx.cpu), [x, w], [cotan])
+            for g_gpu, g_cpu in zip(grads_gpu, grads_cpu):
+                self.assertTrue(mx.allclose(g_gpu, g_cpu, atol=1e-4))
+
+        # Right padding must not read past the end of the input
+        L, C, k = 16, 8, 4
+        storage = mx.concatenate([mx.ones(2 * L * C), mx.full((k * C,), float("nan"))])
+        x = storage[: 2 * L * C].reshape(2, L, C)
+        y = mx.conv_general(x, mx.ones((C, k, 1)), padding=([0], [k - 1]), groups=C)
+        expected = mx.array([min(k, L - t) for t in range(L)], dtype=mx.float32)
+        self.assertEqualArray(y, mx.broadcast_to(expected[:, None], y.shape))
 
     @unittest.skipIf(not mx.metal.is_available(), "requires Metal")
     def test_conv2d_winograd_batch_tiling(self):
@@ -1597,6 +1653,24 @@ class TestConv(mlx_tests.MLXTestCase):
         for i in range(3):
             self.assertTrue(np.array_equal(gemm[i], single[0]))
 
+    def test_conv2d_winograd_asymmetric_padding(self):
+        # Large enough for Winograd. 68 - 2 is a multiple of 6, so with no low
+        # padding any high padding needs one more tile.
+        np.random.seed(0)
+        x = mx.array(np.random.normal(size=(1, 68, 68, 32)).astype(np.float32))
+        w = mx.array((np.random.normal(size=(224, 3, 3, 32)) * 0.05).astype(np.float32))
+        for lo, hi in (
+            ([0, 0], [1, 1]),
+            ([0, 0], [0, 2]),
+            ([1, 0], [2, 1]),
+            # Low padding only must still work.
+            ([2, 2], [0, 0]),
+        ):
+            with self.subTest(lo=lo, hi=hi):
+                y = mx.conv_general(x, w, padding=(lo, hi))
+                y_cpu = mx.conv_general(x, w, padding=(lo, hi), stream=mx.cpu)
+                self.assertTrue(mx.allclose(y, y_cpu, atol=1e-3))
+
     def test_conv2d_large_filter_small_channels(self):
         x = mx.random.normal(shape=(1, 181, 181, 1))
         w = mx.random.normal(shape=(1, 182, 182, 1))
@@ -1629,6 +1703,21 @@ class TestConv(mlx_tests.MLXTestCase):
                     f"3D small-kd mismatch T{T} H{H} W{W} "
                     f"C{Cin}->{Cout} k{kd}{kh}{kw} flip={flip}",
                 )
+
+        # Depth padding at the end must not read past the end of the input.
+        # x is a view of a larger buffer, so the NaNs after it show an over-read.
+        D, H, W, C, kd = 4, 4, 4, 16, 3
+        size = D * H * W * C
+        storage = mx.concatenate([mx.ones(size), mx.full((size,), float("nan"))])
+        x = storage[:size].reshape(1, D, H, W, C)
+        w = mx.ones((C, kd, 1, 1, C))
+        for hi in (1, 2):
+            y = mx.conv_general(x, w, padding=([0, 0, 0], [hi, 0, 0]))
+            taps = [min(kd, D - t) for t in range(y.shape[1])]
+            expected = C * mx.array(taps, dtype=mx.float32)
+            self.assertEqualArray(
+                y, mx.broadcast_to(expected[:, None, None, None], y.shape)
+            )
 
     def test_grouped_conv_padding_stays_in_output(self):
         # groups takes the direct CPU kernel. Padding taller than the output
@@ -1736,6 +1825,14 @@ class TestConv(mlx_tests.MLXTestCase):
                 expected = mx.array(counts, dtype=dtype)[None, :, None]
                 expected = mx.broadcast_to(expected * channels, x.shape)
                 self.assertEqualArray(dx, expected, atol=0, rtol=0)
+
+    def test_float64_precision(self):
+        value = 1 + 2**-30
+        x = mx.array(np.full((1, 1, 1, 1), value), dtype=mx.float64)
+        w = mx.array(np.ones((1, 1, 1, 1)), dtype=mx.float64)
+        y = mx.conv2d(x, w, stream=mx.cpu)
+        self.assertEqual(y.dtype, mx.float64)
+        self.assertEqual(y.item(), value)
 
 
 if __name__ == "__main__":

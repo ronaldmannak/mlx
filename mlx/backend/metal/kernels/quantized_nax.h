@@ -122,105 +122,6 @@ inline U load_vector(const device T* x, thread U* x_thread) {
   return sum;
 }
 
-template <typename T, typename U, int values_per_thread, int bits>
-inline U load_vector_safe(const device T* x, thread U* x_thread, int N) {
-  static_assert(
-      bits == 1 || bits == 2 || bits == 3 || bits == 4 || bits == 5 ||
-          bits == 6 || bits == 8,
-      "Template undefined for bits not in {1, 2, 3, 4, 5, 6, 8}");
-
-  U sum = 0;
-
-  if (bits == 1) {
-    for (int i = 0; i < N; i += 8) {
-      sum += x[i] + x[i + 1] + x[i + 2] + x[i + 3] + x[i + 4] + x[i + 5] +
-          x[i + 6] + x[i + 7];
-      x_thread[i] = x[i];
-      x_thread[i + 1] = x[i + 1] / 2.0f;
-      x_thread[i + 2] = x[i + 2] / 4.0f;
-      x_thread[i + 3] = x[i + 3] / 8.0f;
-      x_thread[i + 4] = x[i + 4] / 16.0f;
-      x_thread[i + 5] = x[i + 5] / 32.0f;
-      x_thread[i + 6] = x[i + 6] / 64.0f;
-      x_thread[i + 7] = x[i + 7] / 128.0f;
-    }
-  }
-
-  else if (bits == 2) {
-    for (int i = 0; i < N; i += 4) {
-      sum += U(x[i]) + U(x[i + 1]) + U(x[i + 2]) + U(x[i + 3]);
-      x_thread[i] = x[i];
-      x_thread[i + 1] = x[i + 1] / 4.0f;
-      x_thread[i + 2] = x[i + 2] / 16.0f;
-      x_thread[i + 3] = x[i + 3] / 64.0f;
-    }
-  }
-
-  else if (bits == 3) {
-    for (int i = 0; i < N; i += 8) {
-      sum += U(x[i]) + U(x[i + 1]) + U(x[i + 2]) + U(x[i + 3]) + U(x[i + 4]) +
-          U(x[i + 5]) + U(x[i + 6]) + U(x[i + 7]);
-
-      x_thread[i] = x[i];
-      x_thread[i + 1] = x[i + 1] / 8.0f;
-      x_thread[i + 2] = x[i + 2] / 64.0f;
-      x_thread[i + 3] = x[i + 3] / 2.0f;
-      x_thread[i + 4] = x[i + 4] / 16.0f;
-      x_thread[i + 5] = x[i + 5] / 128.0f;
-      x_thread[i + 6] = x[i + 6] / 4.0f;
-      x_thread[i + 7] = x[i + 7] / 32.0f;
-    }
-  }
-
-  else if (bits == 4) {
-    for (int i = 0; i < N; i += 4) {
-      sum += U(x[i]) + U(x[i + 1]) + U(x[i + 2]) + U(x[i + 3]);
-      x_thread[i] = x[i];
-      x_thread[i + 1] = x[i + 1] / 16.0f;
-      x_thread[i + 2] = x[i + 2] / 256.0f;
-      x_thread[i + 3] = x[i + 3] / 4096.0f;
-    }
-  }
-
-  else if (bits == 5) {
-    for (int i = 0; i < N; i += 8) {
-      sum += U(x[i]) + U(x[i + 1]) + U(x[i + 2]) + U(x[i + 3]) + U(x[i + 4]) +
-          U(x[i + 5]) + U(x[i + 6]) + U(x[i + 7]);
-      x_thread[i] = x[i];
-      x_thread[i + 1] = x[i + 1] / 32.0f;
-      x_thread[i + 2] = x[i + 2] / 4.0f;
-      x_thread[i + 3] = x[i + 3] / 128.0f;
-      x_thread[i + 4] = x[i + 4] / 16.0f;
-      x_thread[i + 5] = x[i + 5] / 2.0f;
-      x_thread[i + 6] = x[i + 6] / 64.0f;
-      x_thread[i + 7] = x[i + 7] / 8.0f;
-    }
-  }
-
-  else if (bits == 6) {
-    for (int i = 0; i < N; i += 4) {
-      sum += U(x[i]) + U(x[i + 1]) + U(x[i + 2]) + U(x[i + 3]);
-      x_thread[i] = x[i];
-      x_thread[i + 1] = x[i + 1] / 64.0f;
-      x_thread[i + 2] = x[i + 2] / 16.0f;
-      x_thread[i + 3] = x[i + 3] / 4.0f;
-    }
-  }
-
-  else if (bits == 8) {
-    for (int i = 0; i < N; i++) {
-      sum += x[i];
-      x_thread[i] = x[i];
-    }
-  }
-
-  for (int i = N; i < values_per_thread; i++) {
-    x_thread[i] = 0;
-  }
-
-  return sum;
-}
-
 template <typename U, int values_per_thread, int bits>
 inline U qdot(
     const device uint8_t* w,
@@ -329,122 +230,6 @@ inline U qdot(
 
   else if (bits == 8) {
     for (int i = 0; i < values_per_thread; i++) {
-      accum += x_thread[i] * w[i];
-    }
-  }
-
-  return scale * accum + sum * bias;
-}
-
-template <typename U, int values_per_thread, int bits>
-inline U qdot_safe(
-    const device uint8_t* w,
-    const thread U* x_thread,
-    U scale,
-    U bias,
-    U sum,
-    int N) {
-  static_assert(
-      bits == 1 || bits == 2 || bits == 3 || bits == 4 || bits == 5 ||
-          bits == 6 || bits == 8,
-      "Template undefined for bits not in {1, 2, 3, 4, 5, 6, 8}");
-
-  U accum = 0;
-
-  if (bits == 1) {
-    for (int i = 0; i < (N / 8); i++) {
-      accum +=
-          (x_thread[8 * i] * (w[i] & 0x01) +
-           x_thread[8 * i + 1] * (w[i] & 0x02) +
-           x_thread[8 * i + 2] * (w[i] & 0x04) +
-           x_thread[8 * i + 3] * (w[i] & 0x08) +
-           x_thread[8 * i + 4] * (w[i] & 0x10) +
-           x_thread[8 * i + 5] * (w[i] & 0x20) +
-           x_thread[8 * i + 6] * (w[i] & 0x40) +
-           x_thread[8 * i + 7] * (w[i] & 0x80));
-    }
-  }
-
-  else if (bits == 2) {
-    for (int i = 0; i < (N / 4); i++) {
-      accum +=
-          (x_thread[4 * i] * (w[i] & 0x03) +
-           x_thread[4 * i + 1] * (w[i] & 0x0c) +
-           x_thread[4 * i + 2] * (w[i] & 0x30) +
-           x_thread[4 * i + 3] * (w[i] & 0xc0));
-    }
-  }
-
-  else if (bits == 3) {
-    for (int i = 0; i < (N / 8); i++) {
-      x_thread += 8 * i;
-      w += 3 * i;
-
-      accum += (w[0] & 0x07) * x_thread[0];
-      accum += (w[0] & 0x38) * x_thread[1];
-      accum += (w[0] & 0xc0) * x_thread[2];
-      accum += (w[1] & 0x01) * (x_thread[2] * 256.0f);
-
-      accum += (w[1] & 0x0e) * x_thread[3];
-      accum += (w[1] & 0x70) * x_thread[4];
-      accum += (w[1] & 0x80) * x_thread[5];
-      accum += (w[2] & 0x03) * (x_thread[5] * 256.0f);
-
-      accum += (w[2] & 0x1c) * x_thread[6];
-      accum += (w[2] & 0xe0) * x_thread[7];
-    }
-  }
-
-  else if (bits == 4) {
-    const device uint16_t* ws = (const device uint16_t*)w;
-    for (int i = 0; i < (N / 4); i++) {
-      accum +=
-          (x_thread[4 * i] * (ws[i] & 0x000f) +
-           x_thread[4 * i + 1] * (ws[i] & 0x00f0) +
-           x_thread[4 * i + 2] * (ws[i] & 0x0f00) +
-           x_thread[4 * i + 3] * (ws[i] & 0xf000));
-    }
-  }
-
-  else if (bits == 5) {
-    for (int i = 0; i < (N / 8); i++) {
-      x_thread += 8 * i;
-      w += 5 * i;
-
-      accum += (w[0] & 0x1f) * x_thread[0];
-      accum += (w[0] & 0xe0) * x_thread[1];
-      accum += (w[1] & 0x3) * (x_thread[1] * 256.0f);
-      accum += (w[1] & 0x7c) * x_thread[2];
-      accum += (w[1] & 0x80) * x_thread[3];
-      accum += (w[2] & 0xf) * (x_thread[3] * 256.0f);
-      accum += (w[2] & 0xf0) * x_thread[4];
-      accum += (w[3] & 0x1) * (x_thread[4] * 256.0f);
-      accum += (w[3] & 0x3e) * x_thread[5];
-      accum += (w[3] & 0xc0) * x_thread[6];
-      accum += (w[4] & 0x7) * (x_thread[6] * 256.0f);
-      accum += (w[4] & 0xf8) * x_thread[7];
-    }
-  }
-
-  else if (bits == 6) {
-    for (int i = 0; i < (N / 4); i++) {
-      x_thread += 4 * i;
-      w += 3 * i;
-
-      accum += (w[0] & 0x3f) * x_thread[0];
-
-      accum += (w[0] & 0xc0) * x_thread[1];
-      accum += (w[1] & 0x0f) * (x_thread[1] * 256.0f);
-
-      accum += (w[1] & 0xf0) * x_thread[2];
-      accum += (w[2] & 0x03) * (x_thread[2] * 256.0f);
-
-      accum += (w[2] & 0xfc) * x_thread[3];
-    }
-  }
-
-  else if (bits == 8) {
-    for (int i = 0; i < N; i++) {
       accum += x_thread[i] * w[i];
     }
   }
@@ -759,7 +544,8 @@ struct QuantizedBlockLoader {
       return;
     }
 
-    if (bi >= src_tile_dim.y) {
+    // Do not read columns past the tile, they can be past the buffer end.
+    if (bi >= src_tile_dim.y || bj * pack_factor >= src_tile_dim.x) {
       for (int i = 0; i < n_reads * pack_factor; i++) {
         dst[i] = T(0);
       }
@@ -769,6 +555,12 @@ struct QuantizedBlockLoader {
     T scale = *scales;
     T bias = *biases;
     for (int i = 0; i < n_reads; i++) {
+      if ((bj + i) * pack_factor >= src_tile_dim.x) {
+        for (int j = 0; j < pack_factor; j++) {
+          dst[i * pack_factor + j] = T(0);
+        }
+        continue;
+      }
       dequantize<T, pack_factor, bits>(
           (device uint8_t*)(src + i * bytes_per_pack),
           scale,
@@ -892,7 +684,8 @@ struct QuantizedBlockLoader<
       return;
     }
 
-    if (bi >= src_tile_dim.y) {
+    // Do not read columns past the tile, they can be past the buffer end.
+    if (bi >= src_tile_dim.y || bj * pack_factor >= src_tile_dim.x) {
       for (int i = 0; i < n_reads * pack_factor; i++) {
         dst[i] = T(0);
       }
@@ -902,6 +695,12 @@ struct QuantizedBlockLoader<
     T scale = *scales;
     T bias = *biases;
     for (int i = 0; i < n_reads; i++) {
+      if ((bj + i) * pack_factor >= src_tile_dim.x) {
+        for (int j = 0; j < pack_factor; j++) {
+          dst[i * pack_factor + j] = T(0);
+        }
+        continue;
+      }
       dequantize<T, pack_factor, bits>(
           (device uint8_t*)(src + i * bytes_per_pack),
           scale,
@@ -954,7 +753,7 @@ METAL_FUNC void adjust_matrix_offsets(
   if (x_batch_ndims == 1) {
     x += x_idx * x_strides[0];
   } else {
-    x += elem_to_loc(x_idx, x_shape, x_strides, x_batch_ndims);
+    x += elem_to_loc<int64_t>(x_idx, x_shape, x_strides, x_batch_ndims);
   }
   if (w_batch_ndims == 1) {
     w += w_idx * w_strides[0];
@@ -1008,7 +807,7 @@ METAL_FUNC void adjust_matrix_offsets(
   if (x_batch_ndims == 1) {
     x += x_idx * x_strides[0];
   } else {
-    x += elem_to_loc(x_idx, x_shape, x_strides, x_batch_ndims);
+    x += elem_to_loc<int64_t>(x_idx, x_shape, x_strides, x_batch_ndims);
   }
   if (w_batch_ndims == 1) {
     w += w_idx * w_strides[0];
@@ -2136,7 +1935,13 @@ template <
 
 // Few rows of x times transposed weights, as fp_qmv_nax. Each thread reads 32
 // values of a weight row per K step, which lie in one quantization group.
-template <typename T, int group_size, int bits, int WK = 8, int BN = 32>
+template <
+    typename T,
+    int group_size,
+    int bits,
+    bool has_global_scale, // unused
+    int WK = 8,
+    int BN = 32>
 [[kernel]] void affine_qmv_nax(
     const device uint32_t* w [[buffer(0)]],
     const device T* scales [[buffer(1)]],
@@ -2283,4 +2088,540 @@ template <typename T, int group_size, int bits, int WK = 8, int BN = 32>
     }
     Dtile.store_rows(y, N, M);
   }
+}
+
+// Quantize each group of a row of x as affine_int8_quantize_dequantize does,
+// and store the signed 8-bit values. For each group it also writes the scale
+// and the mean of the dequantized values. For 4-bit weights, each 8 values are
+// stored as the even ones then the odd ones, to match QuantizedBlockLoaderInt.
+// Each row of xs holds the float scales of all groups, then the means as
+// T hi and lo parts.
+template <typename T, int group_size, int bits>
+[[kernel]] void affine_quantize_rows(
+    const device T* x [[buffer(0)]],
+    device uint2* xq [[buffer(1)]],
+    device float* xs [[buffer(2)]],
+    const constant int& K [[buffer(3)]],
+    uint2 tid [[thread_position_in_grid]],
+    uint simd_lid [[thread_index_in_simdgroup]]) {
+  static_assert(
+      metal::is_same_v<T, bfloat16_t> || metal::is_same_v<T, half>,
+      "affine_quantize_rows expects bfloat16_t or half");
+  constexpr short lanes = group_size / 8;
+  constexpr ushort exp_mask =
+      metal::is_same_v<T, bfloat16_t> ? ushort(0x7f80u) : ushort(0x7c00u);
+  const int k = tid.x * 8;
+  const bool valid = k < K;
+  const int64_t offset = tid.y * static_cast<int64_t>(K) + k;
+
+  // A group is either all valid or all past K, so the padding does not mix in
+  const vec<T, 8> v =
+      valid ? *(const device vec<T, 8>*)(x + offset) : vec<T, 8>(0);
+  float amax = 0;
+  uint nonfinite = 0;
+  STEEL_PRAGMA_UNROLL
+  for (short j = 0; j < 8; j++) {
+    nonfinite |= uint((as_type<ushort>(v[j]) & exp_mask) == exp_mask);
+    amax = max(amax, abs(float(v[j])));
+  }
+  STEEL_PRAGMA_UNROLL
+  for (short o = 1; o < lanes; o *= 2) {
+    amax = max(amax, simd_shuffle_xor(amax, ushort(o)));
+    nonfinite |= simd_shuffle_xor(nonfinite, ushort(o));
+  }
+
+  // Floor amax at 127 * FLT_MIN (0x1.fcp-120f) so 127/amax stays finite
+  // (<= 2^126) and scale = amax/127 stays normal (>= FLT_MIN). Propagate any
+  // NaN/Inf via a bit-constructed quiet NaN scale/mean (metal::max returns the
+  // finite operand on NaN, and fast-math may fold isfinite()).
+  const bool has_nonfinite = nonfinite != 0;
+  const bool valid_scale = !has_nonfinite && amax >= 0x1.fcp-120f;
+  char4 lo(0), hi(0);
+  int qsum = 0;
+  if (valid_scale) {
+    const float inv = metal::precise::divide(127.0f, amax);
+    STEEL_PRAGMA_UNROLL
+    for (short j = 0; j < 4; j++) {
+      const short l = bits == 4 ? 2 * j : j;
+      const short h = bits == 4 ? 2 * j + 1 : 4 + j;
+      lo[j] = static_cast<char>(
+          metal::clamp(metal::rint(float(v[l]) * inv), -127.0f, 127.0f));
+      hi[j] = static_cast<char>(
+          metal::clamp(metal::rint(float(v[h]) * inv), -127.0f, 127.0f));
+      qsum += lo[j] + hi[j];
+    }
+  }
+  STEEL_PRAGMA_UNROLL
+  for (short o = 1; o < lanes; o *= 2) {
+    qsum += simd_shuffle_xor(qsum, ushort(o));
+  }
+  if (!valid) {
+    return;
+  }
+
+  xq[offset / 8] = uint2(as_type<uint>(lo), as_type<uint>(hi));
+  if (simd_lid % lanes == 0) {
+    const float qnan = as_type<float>(0x7fc00000u);
+    const float scale = has_nonfinite
+        ? qnan
+        : (valid_scale ? metal::precise::divide(amax, 127.0f) : 0.0f);
+    const int K_g = K / group_size;
+    const int g = k / group_size;
+    xs += tid.y * 2 * static_cast<int64_t>(K_g);
+    xs[g] = scale;
+    // Store group mean = scale * (qsum / group_size) so |mean| <= amax never
+    // overflows float32 or T for large finite inputs.
+    constexpr float inv_group_size = 1.0f / float(group_size);
+    const float mean =
+        has_nonfinite ? qnan : scale * (float(qsum) * inv_group_size);
+    const T mean_hi = static_cast<T>(mean);
+    const bool mean_hi_finite =
+        (as_type<ushort>(mean_hi) & exp_mask) != exp_mask;
+    device T* xt = (device T*)(xs + K_g);
+    xt[g] = mean_hi;
+    xt[K_g + g] = has_nonfinite
+        ? mean_hi
+        : (mean_hi_finite ? static_cast<T>(mean - float(mean_hi)) : T(0));
+  }
+}
+
+// Loads weights as QuantizedBlockLoaderStaged, but stores them as signed
+// 8-bit values q - offset. Words 0, 2, 4, 6 of each 32 values (in the order
+// of x from affine_quantize_rows) go first, then words 1, 3, 5, 7, to match
+// the K slots of x in qmm_t_int_nax_staged_impl. Once per group it stores the
+// scale of each row r at [group][(r % 16) / 4][r / 16][r % 4], so the 16
+// columns of a thread in the 16 x 64 MMA are contiguous.
+template <
+    typename T,
+    short BROWS,
+    short BCOLS,
+    short dst_ld,
+    short tgp_size,
+    short group_size,
+    short bits>
+struct QuantizedBlockLoaderInt {
+  static_assert(bits == 4 || bits == 6 || bits == 8, "4, 6 and 8 bits");
+  MLX_MTL_CONST short pack_factor = get_pack_factor<bits, 8>();
+  MLX_MTL_CONST short bytes_per_pack = get_bytes_per_pack<bits>();
+  MLX_MTL_CONST short BCOLS_PACKED = BCOLS / pack_factor;
+  MLX_MTL_CONST short n_reads = (BCOLS_PACKED * BROWS) / tgp_size;
+  MLX_MTL_CONST short n_words = n_reads * bytes_per_pack / 4;
+  MLX_MTL_CONST short GK = group_size < BCOLS ? group_size : BCOLS;
+  MLX_MTL_CONST short GS = BCOLS / GK;
+  MLX_MTL_CONST int offset = 1 << (bits - 1);
+
+  static_assert(
+      BCOLS_PACKED * BROWS >= tgp_size &&
+          n_words * 4 == n_reads * bytes_per_pack &&
+          (bits != 6 || n_words % 3 == 0),
+      "Every thread loads whole words");
+  static_assert(
+      n_reads * pack_factor == 32 && 32 <= GK,
+      "A thread's values are one 32-value block of one group");
+
+  const short thread_idx;
+  const short bi;
+  const short bj;
+  const device uint8_t* src;
+  const device T* scales;
+  uint32_t raw[n_words];
+  T scale;
+
+  QuantizedBlockLoaderInt(
+      const device uint8_t* src_,
+      const device T* scales_,
+      const int src_ld,
+      ushort simd_group_id,
+      ushort simd_lane_id) thread
+      : thread_idx(simd_group_id * 32 + simd_lane_id),
+        bi(n_reads* thread_idx / BCOLS_PACKED),
+        bj((n_reads * thread_idx) % BCOLS_PACKED),
+        src(src_ + bi * src_ld * bytes_per_pack / pack_factor +
+            bj * bytes_per_pack),
+        scales(scales_ + bi * src_ld / group_size) {}
+
+  // k: first column of the step
+  void fetch(const int k) thread {
+    auto p = (const device uint32_t*)(src + k * bytes_per_pack / pack_factor);
+    STEEL_PRAGMA_UNROLL
+    for (short i = 0; i < n_words; i++) {
+      raw[i] = p[i];
+    }
+    scale = scales[(k + bj * pack_factor) / group_size];
+  }
+
+  void store(threadgroup int8_t* dst, threadgroup T* sb) const thread {
+    dst += bi * dst_ld + bj * pack_factor;
+    // The 8 words of the block, in the order of x
+    uint q[8];
+    if constexpr (bits == 4) {
+      STEEL_PRAGMA_UNROLL
+      for (short i = 0; i < 4; i++) {
+        const uint u = raw[i];
+        q[2 * i] = ((u & 0x0f0f0f0f) + 0x78787878) ^ 0x80808080;
+        q[2 * i + 1] = (((u >> 4) & 0x0f0f0f0f) + 0x78787878) ^ 0x80808080;
+      }
+    } else if constexpr (bits == 6) {
+      // Three words hold 16 values. Spread each 24 bits to 4 bytes.
+      STEEL_PRAGMA_UNROLL
+      for (short i = 0; i < 2; i++) {
+        const uint w0 = raw[3 * i];
+        const uint w1 = raw[3 * i + 1];
+        const uint w2 = raw[3 * i + 2];
+        const uint seg[4] = {
+            w0 & 0xffffff,
+            (w0 >> 24) | ((w1 & 0xffff) << 8),
+            (w1 >> 16) | ((w2 & 0xff) << 16),
+            w2 >> 8};
+        STEEL_PRAGMA_UNROLL
+        for (short j = 0; j < 4; j++) {
+          const uint v = seg[j];
+          const uint b = (v & 0x3f) | ((v << 2) & 0x3f00) |
+              ((v << 4) & 0x3f0000) | ((v << 6) & 0x3f000000);
+          q[4 * i + j] = (b + 0x60606060) ^ 0x80808080;
+        }
+      }
+    } else {
+      STEEL_PRAGMA_UNROLL
+      for (short i = 0; i < 8; i++) {
+        q[i] = raw[i] ^ 0x80808080;
+      }
+    }
+    *(threadgroup uint4*)dst = uint4(q[0], q[2], q[4], q[6]);
+    *(threadgroup uint4*)(dst + 16) = uint4(q[1], q[3], q[5], q[7]);
+
+    const short col = bj * pack_factor;
+    if (col % GK == 0) {
+      sb[col / GK * BROWS + (bi % 16) / 4 * 16 + bi / 16 * 4 + bi % 4] = scale;
+    }
+  }
+};
+
+// qmm_t_nax_staged_impl with 8-bit integer MMAs. x comes from
+// affine_quantize_rows as x = sx * c, with rows padded to a multiple of BM.
+// The weights are w = s * e + f, so when a group ends it adds
+// sx * s * sum(c * e). At the end one MMA adds f * sum(x) of all groups.
+template <
+    typename T,
+    int group_size,
+    int bits,
+    typename U = T,
+    int BM = 64,
+    int BK = 64,
+    int BN = 64,
+    int SM = 16>
+METAL_FUNC void qmm_t_int_nax_staged_impl(
+    const device uint32_t* w,
+    const device T* scales,
+    const device T* biases,
+    device int8_t* x,
+    const device float* xs,
+    device U* y,
+    threadgroup int8_t* Ws,
+    threadgroup T* Sb,
+    const constant int& K,
+    const constant int& N,
+    const constant int& M,
+    const int k_end,
+    const int g0,
+    uint3 tid [[threadgroup_position_in_grid]],
+    uint simd_gid [[simdgroup_index_in_threadgroup]],
+    uint simd_lid [[thread_index_in_simdgroup]]) {
+  static_assert(BK == 64 && BN == 64 && SM == 16, "64-column, 16-row tiles");
+
+  constexpr int pack_factor = get_pack_factor<bits, 8>();
+  constexpr int bytes_per_pack = get_bytes_per_pack<bits>();
+  constexpr int BK_padded = BK + 16;
+  constexpr int tile_size = BN * BK_padded;
+  constexpr int TK = BK / 32;
+
+  using loader_w_t = QuantizedBlockLoaderInt<
+      T,
+      BN,
+      BK,
+      BK_padded,
+      (BM / SM) * SIMD_SIZE,
+      group_size,
+      bits>;
+  constexpr int GK = loader_w_t::GK;
+  constexpr int GS = loader_w_t::GS;
+
+  const int K_g = K / group_size;
+  const int y_row = tid.y * BM;
+  const int y_col = tid.x * BN;
+
+  loader_w_t loader_w(
+      (const device uint8_t*)w + y_col * (K * bytes_per_pack / pack_factor),
+      scales + y_col * K_g,
+      K,
+      simd_gid,
+      simd_lid);
+
+  // This simdgroup's rows, and the two rows each thread holds
+  const int sm = SM * int(simd_gid);
+  const int rows = min(SM, M - y_row - sm);
+  const short2 sc = BaseNAXFrag::get_coord();
+  const short fm = sc.y;
+  const short fn = sc.x;
+  const device uint2* x0 =
+      (const device uint2*)(x + (y_row + sm + fm) * static_cast<int64_t>(K) +
+                            2 * fn);
+  const device uint2* x1 = x0 + K;
+  // g0: first group of the K range
+  const device float* xs_sg = xs + (y_row + sm) * 2 * static_cast<int64_t>(K_g);
+  xs = xs_sg + 2 * fm * K_g + g0;
+
+  // 16 x 64 x 32 MMAs with x in registers and the weights in threadgroup
+  // memory. A thread holds 8 values of K in each row of x: the low word in
+  // slots fn to fn + 3 and the high word in 16 + fn to 16 + fn + 3.
+  constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
+      16,
+      BN,
+      32,
+      false,
+      true,
+      false,
+      mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
+  mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> gemm_op;
+  using b_extents = extents<int, 32, BN>;
+  using b_tensor = tensor<threadgroup int8_t, b_extents, tensor_inline>;
+  auto ct_a =
+      gemm_op.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
+  // Integer sums of the current group, as the fragments of Dtile
+  auto ct_c = gemm_op.template get_destination_cooperative_tensor<
+      metal::remove_addrspace_t<decltype(ct_a)>,
+      b_tensor,
+      int>();
+  STEEL_PRAGMA_UNROLL
+  for (short i = 0; i < 32; i++) {
+    ct_c[i] = 0;
+  }
+
+  NAXTile<float, 1, BN / 16> Dtile;
+  Dtile.clear();
+  // x of the current 32-column block, rows fm and fm + 8
+  uint2 a_cur[2];
+
+  loader_w.fetch(0);
+  loader_w.store(Ws, Sb);
+  if (rows > 0) {
+    a_cur[0] = x0[0];
+    a_cur[1] = x1[0];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  for (int k = 0, it = 0; k < k_end; k += BK, it++) {
+    const bool more = k + BK < k_end;
+    if (more) {
+      loader_w.fetch(k + BK);
+    }
+    if (rows > 0) {
+      threadgroup int8_t* ws = Ws + (it & 1) * tile_size;
+      const threadgroup T* sb = Sb + (it & 1) * GS * BN;
+      // x scale of rows fm and fm + 8, for each group of the step
+      float xg[GS][2];
+      STEEL_PRAGMA_UNROLL
+      for (short gi = 0; gi < GS; gi++) {
+        const int g = (k + gi * GK) / group_size;
+        xg[gi][0] = xs[g];
+        xg[gi][1] = xs[16 * K_g + g];
+      }
+      STEEL_PRAGMA_UNROLL
+      for (short s = 0; s < TK; s++) {
+        // Load the next block, in this step or the next one
+        const int kn = s + 1 < TK ? k + 32 * (s + 1) : (more ? k + BK : k);
+        const uint2 a_next[2] = {x0[kn / 8], x1[kn / 8]};
+        STEEL_PRAGMA_UNROLL
+        for (short r = 0; r < 2; r++) {
+          const char4 lo = as_type<char4>(a_cur[r].x);
+          const char4 hi = as_type<char4>(a_cur[r].y);
+          STEEL_PRAGMA_UNROLL
+          for (short c = 0; c < 4; c++) {
+            ct_a[4 * r + c] = lo[c];
+            ct_a[8 + 4 * r + c] = hi[c];
+          }
+        }
+        b_tensor tB(ws + 32 * s, b_extents(), array<int, 2>{1, BK_padded});
+        gemm_op.run(ct_a, tB, ct_c);
+
+        // The group ends with this 32-column block
+        if ((k + 32 * (s + 1)) % group_size == 0) {
+          const short gi = (32 * s) / GK;
+          // Scales of columns 16 * n + fn to 16 * n + fn + 3, for each n
+          const threadgroup vec<T, 8>* sv =
+              (const threadgroup vec<T, 8>*)(sb + gi * BN + 4 * fn);
+          const vec<T, 8> sw[2] = {sv[0], sv[1]};
+          STEEL_PRAGMA_UNROLL
+          for (short n = 0; n < BN / 16; n++) {
+            STEEL_PRAGMA_UNROLL
+            for (short e = 0; e < 8; e++) {
+              const float p =
+                  xg[gi][e / 4] * float(sw[n / 2][4 * (n % 2) + e % 4]);
+              const float acc = Dtile.frag_at(0, n)[e];
+              Dtile.frag_at(0, n)[e] = fma(float(ct_c[8 * n + e]), p, acc);
+            }
+          }
+          STEEL_PRAGMA_UNROLL
+          for (short i = 0; i < 32; i++) {
+            ct_c[i] = 0;
+          }
+        }
+        a_cur[0] = a_next[0];
+        a_cur[1] = a_next[1];
+      }
+    }
+    if (more) {
+      loader_w.store(
+          Ws + ((it + 1) & 1) * tile_size, Sb + ((it + 1) & 1) * GS * BN);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  if (rows <= 0) {
+    return;
+  }
+
+  // f * sum(x) of all groups, as group_size * (b * mean(x) + offset * s *
+  // mean(x)), with mean(x) in hi and lo parts. T x T keeps the destination in
+  // Dtile order.
+  {
+    constexpr auto desc_f = mpp::tensor_ops::matmul2d_descriptor(
+        16,
+        BN,
+        static_cast<int>(dynamic_extent),
+        false,
+        true,
+        false,
+        mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
+    mpp::tensor_ops::matmul2d<desc_f, metal::execution_simdgroup> f_op;
+    const int groups = k_end / group_size;
+    using tt = tensor<device T, dextents<int, 2>, tensor_inline>;
+    device T* hi = (device T*)(xs_sg + K_g) + g0;
+    tt tHi(hi, dextents<int, 2>(groups, 16), array<int, 2>{1, 4 * K_g});
+    tt tLo(hi + K_g, dextents<int, 2>(groups, 16), array<int, 2>{1, 4 * K_g});
+    tt tB(
+        (device T*)biases + y_col * K_g,
+        dextents<int, 2>(groups, BN),
+        array<int, 2>{1, K_g});
+    tt tS(
+        (device T*)scales + y_col * K_g,
+        dextents<int, 2>(groups, BN),
+        array<int, 2>{1, K_g});
+    auto ct_f =
+        f_op.template get_destination_cooperative_tensor<tt, tt, float>();
+    STEEL_PRAGMA_UNROLL
+    for (short i = 0; i < 32; i++) {
+      ct_f[i] = 0;
+    }
+    f_op.run(tHi, tB, ct_f);
+    f_op.run(tLo, tB, ct_f);
+    STEEL_PRAGMA_UNROLL
+    for (short i = 0; i < 32; i++) {
+      const float acc = Dtile.frag_at(0, i / 8)[i % 8];
+      Dtile.frag_at(0, i / 8)[i % 8] = fma(float(group_size), ct_f[i], acc);
+      ct_f[i] = 0;
+    }
+    f_op.run(tHi, tS, ct_f);
+    f_op.run(tLo, tS, ct_f);
+    STEEL_PRAGMA_UNROLL
+    for (short i = 0; i < 32; i++) {
+      const float acc = Dtile.frag_at(0, i / 8)[i % 8];
+      Dtile.frag_at(0, i / 8)[i % 8] =
+          fma(float(loader_w_t::offset * group_size), ct_f[i], acc);
+    }
+  }
+  y += (y_row + sm) * static_cast<int64_t>(N) + y_col;
+  if (rows == SM) {
+    Dtile.store(y, N);
+  } else {
+    Dtile.store_safe(y, N, short2(BN, rows));
+  }
+}
+
+template <typename T, int group_size, int bits, int BM = 64, int WM = 4>
+[[kernel]] void affine_qmm_t_int_nax(
+    const device uint32_t* w [[buffer(0)]],
+    const device T* scales [[buffer(1)]],
+    const device T* biases [[buffer(2)]],
+    device int8_t* x [[buffer(3)]],
+    const device float* xs [[buffer(4)]],
+    device T* y [[buffer(5)]],
+    const constant int& K [[buffer(6)]],
+    const constant int& N [[buffer(7)]],
+    const constant int& M [[buffer(8)]],
+    uint3 tid [[threadgroup_position_in_grid]],
+    uint simd_gid [[simdgroup_index_in_threadgroup]],
+    uint simd_lid [[thread_index_in_simdgroup]]) {
+  constexpr int BK = 64;
+  constexpr int BN = 64;
+  constexpr int GS = BK / (group_size < BK ? group_size : BK);
+  threadgroup int8_t Ws[2 * BN * (BK + 16)];
+  threadgroup T Sb[2 * GS * BN] __attribute__((aligned(16)));
+  qmm_t_int_nax_staged_impl<T, group_size, bits, T, BM, BK, BN, BM / WM>(
+      w,
+      scales,
+      biases,
+      x,
+      xs,
+      y,
+      Ws,
+      Sb,
+      K,
+      N,
+      M,
+      K,
+      0,
+      tid,
+      simd_gid,
+      simd_lid);
+}
+
+template <typename T, int group_size, int bits, int BM = 64, int WM = 4>
+[[kernel]] void affine_qmm_t_int_nax_splitk(
+    const device uint32_t* w [[buffer(0)]],
+    const device T* scales [[buffer(1)]],
+    const device T* biases [[buffer(2)]],
+    device int8_t* x [[buffer(3)]],
+    const device float* xs [[buffer(4)]],
+    device float* y [[buffer(5)]],
+    const constant int& K [[buffer(6)]],
+    const constant int& N [[buffer(7)]],
+    const constant int& M [[buffer(8)]],
+    const constant int& k_partition_size [[buffer(9)]],
+    const constant int& split_k_partition_stride [[buffer(10)]],
+    uint3 tid [[threadgroup_position_in_grid]],
+    uint simd_gid [[simdgroup_index_in_threadgroup]],
+    uint simd_lid [[thread_index_in_simdgroup]]) {
+  constexpr int BK = 64;
+  constexpr int BN = 64;
+  constexpr int GS = BK / (group_size < BK ? group_size : BK);
+  constexpr int pack_factor = get_pack_factor<bits, 8>();
+  constexpr int bytes_per_pack = get_bytes_per_pack<bits>();
+  threadgroup int8_t Ws[2 * BN * (BK + 16)];
+  threadgroup T Sb[2 * GS * BN] __attribute__((aligned(16)));
+
+  const int k_start = tid.z * k_partition_size;
+  x += k_start;
+  auto wl = (const device uint8_t*)w + k_start * bytes_per_pack / pack_factor;
+  scales += k_start / group_size;
+  biases += k_start / group_size;
+  y += tid.z * static_cast<int64_t>(split_k_partition_stride);
+
+  qmm_t_int_nax_staged_impl<T, group_size, bits, float, BM, BK, BN, BM / WM>(
+      (const device uint32_t*)wl,
+      scales,
+      biases,
+      x,
+      xs,
+      y,
+      Ws,
+      Sb,
+      K,
+      N,
+      M,
+      k_partition_size,
+      k_start / group_size,
+      tid,
+      simd_gid,
+      simd_lid);
 }

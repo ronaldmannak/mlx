@@ -19,7 +19,7 @@ concurrency:
 jobs:
   check_lint:
     name: Check Lint
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: pre-commit/action@v3.0.1
@@ -58,8 +58,8 @@ jobs:
                     startsWith(matrix.toolkit, 'cuda'), 'windows-2022-large',
                     'windows-2022'),
                case(matrix.arch == 'x86_64' && startsWith(matrix.toolkit, 'cuda'), 'gpu-t4-4-core',
-                    matrix.arch == 'aarch64', 'ubuntu-22.04-arm',
-                    'ubuntu-22.04'))
+                    matrix.arch == 'aarch64', 'ubuntu-24.04-arm',
+                    'ubuntu-24.04'))
       }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -117,22 +117,21 @@ jobs:
 
   build_documentation:
     name: Build Documentation
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     needs: check_lint
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: $/.github/actions/build-docs
 
   linux_sanitizer_build_and_test:
-    name: Linux Sanitizer Tests (${{ matrix.sanitizer }})
+    name: Linux Sanitizer Tests (${{ matrix.sanitizers }})
     needs: check_lint
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: [ASAN, UBSAN]
-        # todo 12/16/2025: enable TSAN later + consider enabling ASAN for GPU backend tests.
-        # sanitizer: [ASAN, UBSAN, TSAN]
-    runs-on: ubuntu-22.04-arm
+        sanitizers: ['ASAN UBSAN', 'TSAN']
+        # todo 12/16/2025: consider enabling ASAN for GPU backend tests.
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@v7.0.1
@@ -152,9 +151,33 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
 
-      - name: Linux Build and Test with ${{ matrix.sanitizer }}
+      - name: Linux Build and Test with ${{ matrix.sanitizers }}
         run: |
-          bash .github/scripts/build-sanitizer-tests.sh ${{ matrix.sanitizer }}
+          # TSan cannot map its shadow memory when addresses are randomized.
+          launcher=()
+          if [[ "${{ matrix.sanitizers }}" == *TSAN* ]]; then
+            launcher=(setarch "$(uname -m)" -R)
+          fi
+          "${launcher[@]}" bash .github/scripts/build-sanitizer-tests.sh ${{ matrix.sanitizers }}
+
+  macos_sanitizer_build_and_test:
+    name: macOS Sanitizer Tests (${{ matrix.sanitizers }})
+    if: github.repository == 'ml-explore/mlx'
+    needs: check_lint
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizers: ['ASAN UBSAN', 'TSAN']
+    runs-on: [self-hosted, macos]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup
+        with:
+          toolkit: metal
+          use-ccache: 'false'
+      - name: macOS Build and Test with ${{ matrix.sanitizers }}
+        run: |
+          bash .github/scripts/build-sanitizer-tests.sh ${{ matrix.sanitizers }}
 
   linux_fedora_build_cpp:
     name: Linux Fedora (${{ matrix.arch }})
@@ -163,9 +186,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - host: ubuntu-22.04
+          - host: ubuntu-24.04
             arch: x86_64
-          - host: ubuntu-22.04-arm
+          - host: ubuntu-24.04-arm
             arch: aarch64
 
     runs-on: ${{ matrix.host }}

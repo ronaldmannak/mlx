@@ -384,9 +384,14 @@ MLX_API array matrix_transpose(const array& a, StreamOrDevice s = {});
 MLX_API array
 swapaxes(const array& a, int axis1, int axis2, StreamOrDevice s = {});
 
-/** Move an axis of an array. */
+/** Move axes of an array to new positions. */
 MLX_API array
 moveaxis(const array& a, int source, int destination, StreamOrDevice s = {});
+MLX_API array moveaxis(
+    const array& a,
+    const std::vector<int>& source,
+    const std::vector<int>& destination,
+    StreamOrDevice s = {});
 
 /** Pad an array with a constant value */
 MLX_API array
@@ -892,6 +897,16 @@ MLX_API array searchsorted(
     const std::string& side = "left",
     StreamOrDevice s = {});
 
+/**
+ * Find the indices of `values` in `sorted_sequence` using a `sorter`.
+ */
+MLX_API array searchsorted(
+    const array& sorted_sequence,
+    const array& values,
+    const std::string& side,
+    const array& sorter,
+    StreamOrDevice s = {});
+
 /** Returns topk elements of the flattened array. */
 MLX_API array topk(const array& a, int k, StreamOrDevice s = {});
 
@@ -966,6 +981,9 @@ MLX_API array operator-(const array& a);
 
 /** The sign of the elements in an array. */
 MLX_API array sign(const array& a, StreamOrDevice s = {});
+
+/** Test whether the sign bit is set for each element of a non-complex array. */
+MLX_API array signbit(const array& a, StreamOrDevice s = {});
 
 /** Logical not of an array */
 MLX_API array logical_not(const array& a, StreamOrDevice s = {});
@@ -1615,6 +1633,7 @@ MLX_API array quantized_matmul(
     std::optional<int> group_size = std::nullopt,
     std::optional<int> bits = std::nullopt,
     const std::string& mode = "affine",
+    const std::optional<array>& global_scale = std::nullopt,
     StreamOrDevice s = {});
 
 /** Quantize a matrix along its last axis */
@@ -1744,6 +1763,14 @@ MLX_API array gather_mm(
  */
 MLX_API array
 segmented_mm(array a, array b, array segments, StreamOrDevice s = {});
+
+/**
+ * Compute a matrix product over groups of rows. The rows of the first input
+ * are sorted by group and the offsets into each group are provided so that
+ * each group is multiplied by its corresponding matrix in the second input.
+ */
+MLX_API array
+grouped_mm(array a, array b, array token_offsets, StreamOrDevice s = {});
 
 /** Extract a diagonal or construct a diagonal array */
 MLX_API array diagonal(
