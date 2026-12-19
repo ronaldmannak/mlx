@@ -253,10 +253,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if(WIN32)
-  if(MSVC)
-    # GGUF does not build with MSVC.
-    set(MLX_BUILD_GGUF OFF)
-  endif()
+  # GGUF does not build on Windows, as gguflib includes sys/mman.h.
+  set(MLX_BUILD_GGUF OFF)
   # Generate DLL and EXE in the same dir, otherwise EXE will not be able to run.
   # This is only done when MLX is built as the top project.
   if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
@@ -400,7 +398,7 @@ target_link_libraries(mlx PRIVATE $<BUILD_INTERFACE:fmt::fmt-header-only>)
 if(MLX_BUILD_PYTHON_BINDINGS)
   message(STATUS "Building Python bindings.")
   find_package(
-    Python 3.10
+    Python 3.11
     COMPONENTS Interpreter Development.Module
     REQUIRED)
   FetchContent_Declare(
@@ -430,8 +428,10 @@ endif()
 include(GNUInstallDirs)
 
 if(WIN32)
-  # Install DLLs to the same dir with extension file (core.pyd) on Windows.
-  set(CMAKE_INSTALL_BINDIR ".")
+  if(MLX_BUILD_PYTHON_BINDINGS)
+    # Install DLLs to the same dir with extension file (core.pyd) on Windows.
+    set(CMAKE_INSTALL_BINDIR ".")
+  endif()
   if(MLX_BUILD_CPU)
     # Install OpenBLAS.
     install(FILES ${OPENBLAS_DLL_FILE} TYPE BIN)

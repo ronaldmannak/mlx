@@ -435,6 +435,7 @@ struct PrimitiveFactory {
       SERIALIZE_PRIMITIVE(Select),
       SERIALIZE_PRIMITIVE(Sigmoid),
       SERIALIZE_PRIMITIVE(Sign),
+      SERIALIZE_PRIMITIVE(SignBit),
       SERIALIZE_PRIMITIVE(Sin),
       SERIALIZE_PRIMITIVE(Sinh),
       SERIALIZE_PRIMITIVE(Slice),
@@ -497,15 +498,8 @@ struct PrimitiveFactory {
     if (auto it = stream_map.find(stream.index); it != stream_map.end()) {
       return it->second;
     }
-    // Try to find an existing stream on the same device
-    for (auto& s : get_streams()) {
-      if (s.device == stream.device) {
-        stream_map.emplace(stream.index, s);
-        return s;
-      }
-    }
-    // No stream on that device, make a new one
-    Stream s = new_stream(stream.device);
+    // Streams belong to their thread, use the one of the current thread
+    Stream s = default_stream(stream.device);
     stream_map.emplace(stream.index, s);
     return s;
   }
@@ -750,7 +744,7 @@ void FunctionExporter::export_with_callback(
 
   // Callback on the constants
   {
-    std::unordered_set<std::uintptr_t> input_set;
+    SmallUnorderedSet<std::uintptr_t> input_set;
     for (auto& in : inputs) {
       input_set.insert(in.id());
     }
@@ -863,7 +857,7 @@ void FunctionExporter::export_function(const Args& args, const Kwargs& kwargs) {
   serialize(os, trace_inputs);
   serialize(os, arrays_to_ids(trace_outputs));
 
-  std::unordered_set<std::uintptr_t> input_set(
+  SmallUnorderedSet<std::uintptr_t> input_set(
       trace_input_ids.begin(), trace_input_ids.end());
 
   // Tape
