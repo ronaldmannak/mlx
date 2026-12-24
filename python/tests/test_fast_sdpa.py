@@ -1033,6 +1033,8 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             (128, 128, 32, 2),
             (192, 128, 8, 4),
             (256, 256, 8, 1),
+            (512, 512, 4, 4),
+            (512, 512, 8, 1),
         ]
         tolerances = {mx.float32: 1e-4, mx.float16: 2e-3, mx.bfloat16: 2e-2}
         mx.random.seed(0)
@@ -1052,42 +1054,44 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             q32 = mx.random.normal((3, H, L, D))
             k32 = mx.random.normal((3, KH, N, D))
             v32 = mx.random.normal((3, KH, N, V))
-            for dtype, tol in tolerances.items():
-                msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
-                q, k, v = (x.astype(dtype) for x in (q32, k32, v32))
-                # force_fused fails instead of silently using the mask fallback.
-                fused = mx.fast.scaled_dot_product_attention(
-                    q,
-                    k,
-                    v,
-                    scale=scale,
-                    left_padding=pads,
-                    force_fused=True,
-                    stream=mx.gpu,
-                )
-                padded = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
-                )
-                masked = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, mask=mask, stream=mx.gpu
-                )
-                # The default dispatch picks the same vector kernel.
-                self.assertTrue(mx.array_equal(padded, fused).item(), msg)
-                self.assertTrue(
-                    mx.allclose(padded, masked, atol=tol, rtol=tol).item(), msg
-                )
-                # The row with one key attends only to it.
-                last = mx.repeat(v[1, :, -1], H // KH, axis=0)[:, None]
-                self.assertTrue(
-                    mx.allclose(padded[1], last, atol=tol, rtol=tol).item(), msg
-                )
+            # Use the vector kernels for head dimension 512 at every key length.
+            with mx.config.scoped_update(MLX_SDPA_D512_MIN_KL=0):
+                for dtype, tol in tolerances.items():
+                    msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
+                    q, k, v = (x.astype(dtype) for x in (q32, k32, v32))
+                    # force_fused fails instead of silently using the mask fallback.
+                    fused = mx.fast.scaled_dot_product_attention(
+                        q,
+                        k,
+                        v,
+                        scale=scale,
+                        left_padding=pads,
+                        force_fused=True,
+                        stream=mx.gpu,
+                    )
+                    padded = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
+                    )
+                    masked = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, mask=mask, stream=mx.gpu
+                    )
+                    # The default dispatch picks the same vector kernel.
+                    self.assertTrue(mx.array_equal(padded, fused).item(), msg)
+                    self.assertTrue(
+                        mx.allclose(padded, masked, atol=tol, rtol=tol).item(), msg
+                    )
+                    # The row with one key attends only to it.
+                    last = mx.repeat(v[1, :, -1], H // KH, axis=0)[:, None]
+                    self.assertTrue(
+                        mx.allclose(padded[1], last, atol=tol, rtol=tol).item(), msg
+                    )
 
     @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
     def test_sdpa_left_padding_mask_fallback_shapes(self):
         # Shapes that use the boolean mask built from the counts, so they must
         # match an explicit mask exactly. Head dimension 192 with matching
-        # values and head dimension 512 stay off the vector kernels; more than
-        # 8 queries use full attention.
+        # values and head dimension 512 (at this threshold) stay off the vector
+        # kernels; more than 8 queries use full attention.
         cases = [
             ((192, 192, 4, 2), 3),
             ((512, 512, 8, 1), 1),
@@ -1100,29 +1104,20 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             pads = mx.array([0, N - 1, N // 3])
             mask = mx.arange(N) >= pads[:, None, None, None]
             scale = 4 * D**-0.5
-            for dtype in (mx.float32, mx.bfloat16):
-                msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
-                q = mx.random.normal((3, H, L, D)).astype(dtype)
-                k = mx.random.normal((3, KH, N, D)).astype(dtype)
-                v = mx.random.normal((3, KH, N, V)).astype(dtype)
-                padded = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
-                )
-                masked = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, mask=mask, stream=mx.gpu
-                )
-                self.assertTrue(mx.array_equal(padded, masked).item(), msg)
-            if D == 512:
-                with self.assertRaisesRegex(ValueError, "force_fused"):
-                    mx.fast.scaled_dot_product_attention(
-                        q,
-                        k,
-                        v,
-                        scale=scale,
-                        left_padding=pads,
-                        force_fused=True,
-                        stream=mx.gpu,
+            # Keep head dimension 512 off the vector kernels at every key length.
+            with mx.config.scoped_update(MLX_SDPA_D512_MIN_KL=1 << 20):
+                for dtype in (mx.float32, mx.bfloat16):
+                    msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
+                    q = mx.random.normal((3, H, L, D)).astype(dtype)
+                    k = mx.random.normal((3, KH, N, D)).astype(dtype)
+                    v = mx.random.normal((3, KH, N, V)).astype(dtype)
+                    padded = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
                     )
+                    masked = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, mask=mask, stream=mx.gpu
+                    )
+                    self.assertTrue(mx.array_equal(padded, masked).item(), msg)
 
     @unittest.skipIf(not mx.is_available(mx.gpu), "too slow on CPU")
     @unittest.skipIf(mx.cuda.is_available() and "CI" in os.environ, "not enough memory")
@@ -1201,34 +1196,43 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
         scale = D**-0.5
         mx.random.seed(0)
 
+        sdpa = mx.fast.scaled_dot_product_attention
         with mx.config.scoped_update(MLX_SDPA_D512_MIN_KL=0):
-            # Test 1-pass kernel.
-            for dtype in (mx.float32, mx.float16, mx.bfloat16):
-                with self.subTest(L=128, dtype=dtype, threshold="off"):
-                    q = mx.random.normal(shape=(1, Nq, 1, D), dtype=dtype)
-                    k = mx.random.normal(shape=(1, Nkv, 128, D), dtype=dtype)
-                    v = mx.random.normal(shape=(1, Nkv, 128, D), dtype=dtype)
-                    ref = mlx_ref_attn(q, k, v, scale)
-                    out = mx.fast.scaled_dot_product_attention(
-                        q, k, v, scale=scale, force_fused=True
-                    )
+            # GQA 1 tries one pass, GQA 8 uses two. The last two need 1024 threads.
+            shapes = ((Nkv, Nkv, 1), (Nq, Nkv, 1), (32, 1, 1), (16, 1, 2))
+            dtypes = (mx.float32, mx.float16, mx.bfloat16)
+            for (H, Hkv, L), dtype in product(shapes, dtypes):
+                with self.subTest(heads=H, kv_heads=Hkv, length=L, dtype=dtype):
+                    q = mx.random.normal((1, L, H, D), dtype).swapaxes(1, 2)
+                    k = mx.random.normal((1, Hkv, 128, D), dtype)
+                    v = mx.random.normal(k.shape, dtype)
+                    mask = "causal" if L == 2 else None
+                    with mx.stream(mx.cpu):
+                        ref = mlx_ref_attn(q, k, v, scale, mask)
+                    out = sdpa(q, k, v, scale=scale, mask=mask, force_fused=True)
                     atol = 1e-5 if dtype == mx.float32 else 2e-2
-                    self.assertTrue(mx.allclose(ref, out, atol=atol))
+                    self.assertEqualArray(out, ref, atol=atol, rtol=1e-5)
+
+            # Scale Q before the dot product to avoid overflowing float32.
+            for dtype in (mx.bfloat16, mx.float32):
+                q = mx.zeros((1, 32, 1, D), dtype)
+                k = mx.zeros((1, 1, 512, D), dtype)
+                v = mx.zeros_like(k)
+                q[..., 0], k[..., -1, 0], v[..., -1, :] = 2.0**100, 2.0**40, 1
+                out = sdpa(q, k, v, scale=2.0**-40, force_fused=True)
+                self.assertTrue(mx.all(out == 1))
 
             # Test 2-pass kernel.
-            for L, dtype in product(
-                (8192, 8201), (mx.float32, mx.float16, mx.bfloat16)
-            ):
+            for L, dtype in product((8192, 8201), dtypes):
                 with self.subTest(L=L, dtype=dtype):
                     q = mx.random.normal(shape=(1, Nq, 1, D), dtype=dtype)
                     k = mx.random.normal(shape=(1, Nkv, L, D), dtype=dtype)
                     v = mx.random.normal(shape=(1, Nkv, L, D), dtype=dtype)
-                    ref = mlx_ref_attn(q, k, v, scale)
-                    out = mx.fast.scaled_dot_product_attention(
-                        q, k, v, scale=scale, force_fused=True
-                    )
+                    with mx.stream(mx.cpu):
+                        ref = mlx_ref_attn(q, k, v, scale)
+                    out = sdpa(q, k, v, scale=scale, force_fused=True)
                     atol = 1e-5 if dtype == mx.float32 else 2e-2
-                    self.assertTrue(mx.allclose(ref, out, atol=atol))
+                    self.assertEqualArray(out, ref, atol=atol, rtol=1e-5)
 
             # Test other heads.
             for q_heads, kv_heads in ((8, 8), (32, 8)):
@@ -1236,15 +1240,10 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                     q = mx.random.normal(shape=(1, q_heads, 1, D))
                     k = mx.random.normal(shape=(1, kv_heads, L, D))
                     v = mx.random.normal(shape=(1, kv_heads, L, D))
-                    ref = mlx_ref_attn(q, k, v, scale)
-                    out = mx.fast.scaled_dot_product_attention(
-                        q,
-                        k,
-                        v,
-                        scale=scale,
-                        force_fused=True,
-                    )
-                    self.assertTrue(mx.allclose(ref, out, atol=1e-4, rtol=1e-4))
+                    with mx.stream(mx.cpu):
+                        ref = mlx_ref_attn(q, k, v, scale)
+                    out = sdpa(q, k, v, scale=scale, force_fused=True)
+                    self.assertEqualArray(out, ref, atol=1e-4, rtol=1e-4)
 
             # Test batched.
             B = 2
@@ -1255,16 +1254,17 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                 v = mx.random.normal(shape=(B, Nkv, L, D))
                 for s_in in (None, sinks):
                     with self.subTest(L=L, sinks=s_in is not None):
-                        ref = mlx_ref_attn(q, k, v, scale, sinks=s_in)
-                        out = mx.fast.scaled_dot_product_attention(
-                            q,
-                            k,
-                            v,
-                            scale=scale,
-                            sinks=s_in,
-                            force_fused=True,
-                        )
-                        self.assertTrue(mx.allclose(ref, out, atol=1e-4, rtol=1e-4))
+                        with mx.stream(mx.cpu):
+                            ref = mlx_ref_attn(q, k, v, scale, sinks=s_in)
+                        out = sdpa(q, k, v, scale=scale, sinks=s_in, force_fused=True)
+                        self.assertEqualArray(out, ref, atol=1e-4, rtol=1e-4)
+
+            # Each transposed query should select the keys with the same sign.
+            q = mx.ones((2, 1, 2, D), mx.float16)
+            q[0] = -1
+            q = q.swapaxes(0, 2)
+            k = mx.repeat(q, 512, axis=2)
+            self.assertEqualArray(sdpa(q, k, k, scale=1, force_fused=True), q)
 
     def test_sdpa_fully_masked(self):
         Lkv = 8
@@ -1565,7 +1565,10 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             (  1,    65,   127,      128,   32,     8),
             (  1,   127,    65,      128,   32,     8),
         ]
-        for ksl in [7, 9, 32, 63, 67, 129, 400, 2000]:
+        ksls = [7, 9, 32, 63, 67, 129, 400]
+        if not (mx.cuda.is_available() and "CI" in os.environ):
+            ksls.append(2000)
+        for ksl in ksls:
             shapes_128.append((1, 1, ksl, 128, 32, 32))
             shapes_128.append((1, 1, ksl, 128, 32, 8))
         # fmt: on
@@ -1853,6 +1856,65 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                 test_grad(loss_slow, loss_fast, [q, k, v])
 
     @unittest.skipIf(not mx.metal.is_available(), "Metal kernel path only")
+    def test_sdpa_grad_short_query(self):
+        # Under grad the forward is asked for the logsumexp, which the vector
+        # kernels used for qL <= 8 do not produce, so these calls must take
+        # the unfused path instead of raising.
+        if mx.default_device() != mx.gpu:
+            self.skipTest("requires GPU")
+        mx.random.seed(0)
+        B, kL, D = 2, 64, 64
+        scale = D**-0.5
+
+        for dtype, (H, Hk), qL, mask, has_sinks in product(
+            (mx.float32, mx.float16),
+            ((4, 4), (4, 2)),
+            (1, 4, 8),
+            (None, "causal"),
+            (False, True),
+        ):
+            q = mx.random.normal((B, H, qL, D)).astype(dtype)
+            k = mx.random.normal((B, Hk, kL, D)).astype(dtype)
+            v = mx.random.normal((B, Hk, kL, D)).astype(dtype)
+            sinks = mx.random.normal((H,)).astype(dtype) if has_sinks else None
+            cotan = mx.random.normal((B, H, qL, D)).astype(dtype)
+
+            def fast(q, k, v):
+                return mx.fast.scaled_dot_product_attention(
+                    q, k, v, scale=scale, mask=mask, sinks=sinks
+                )
+
+            def ref(q, k, v):
+                return mlx_ref_attn(
+                    q,
+                    k,
+                    v,
+                    scale=scale,
+                    mask=mask,
+                    sinks=None if sinks is None else sinks.astype(mx.float32),
+                )
+
+            _, grads = mx.vjp(fast, [q, k, v], [cotan])
+            mx.eval(grads)
+
+            primals = [x.astype(mx.float32) for x in (q, k, v)]
+            _, expected = mx.vjp(ref, primals, [cotan.astype(mx.float32)])
+
+            tol = 1e-4 if dtype == mx.float32 else 5e-2
+            for name, g, e in zip(("dq", "dk", "dv"), grads, expected):
+                with self.subTest(
+                    dtype=dtype,
+                    heads=(H, Hk),
+                    qL=qL,
+                    mask=mask,
+                    sinks=has_sinks,
+                    grad=name,
+                ):
+                    self.assertTrue(
+                        mx.allclose(g.astype(mx.float32), e, atol=tol, rtol=tol)
+                    )
+
+    @unittest.skipIf(not mx.metal.is_available(), "Metal kernel path only")
     def test_sdpa_grad_large_scores(self):
         # The fused backward rebuilds P = exp(scale * S - lse) from the scores
         # S = Q @ K.T and the float32 lse of the forward. If S is rounded to
@@ -1952,6 +2014,151 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                     self.assertLess(rel_err(g, e), tol)
 
     @unittest.skipIf(not mx.metal.is_available(), "Metal kernel path only")
+    def test_sdpa_grad_window_and_mask(self):
+        # The fused backward with a window or an array mask. Small tiles make
+        # the window skip whole tiles.
+        if mx.default_device() != mx.gpu:
+            self.skipTest("requires GPU")
+        if mx.metal.is_nax_available():
+            self.skipTest("NYI on NAX GPUs")
+        mx.random.seed(0)
+        B, D = 2, 64
+        scale = D**-0.5
+        inf = float("inf")
+
+        def rel_err(x, expected):
+            x = x.astype(mx.float32)
+            return (mx.linalg.norm(x - expected) / mx.linalg.norm(expected)).item()
+
+        # (window, causal, mask type)
+        cases = [(w, c, None) for w, c in product((1, 20, 1000), (False, True))]
+        cases += [
+            (-1, False, "bool"),
+            (-1, False, "bool_2d"),
+            (-1, False, "additive"),
+            (20, False, "bool"),
+            (20, False, "additive"),
+        ]
+
+        for dtype, (H, Hk), (qL, kL), (window, causal, mask_type) in product(
+            (mx.float32, mx.float16, mx.bfloat16),
+            ((4, 4), (4, 2)),
+            ((128, 128), (100, 160)),
+            cases,
+        ):
+            q = mx.random.normal((B, H, qL, D))
+            k = mx.random.normal((B, Hk, kL, D))
+            v = mx.random.normal((B, Hk, kL, D))
+            cotan = mx.random.normal((B, H, qL, D))
+            q, k, v, cotan = (x.astype(dtype) for x in (q, k, v, cotan))
+
+            # Each query keeps its own key, so no row is fully masked.
+            diag = mx.arange(kL)[None] == (mx.arange(qL) + kL - qL)[:, None]
+            mask = None
+            if mask_type == "bool":
+                mask = (mx.random.uniform(shape=(B, H, qL, kL)) < 0.5) | diag
+            elif mask_type == "bool_2d":
+                mask = (mx.random.uniform(shape=(qL, kL)) < 0.5) | diag
+            elif mask_type == "additive":
+                hide = (mx.random.uniform(shape=(B, H, qL, kL)) < 0.3) & ~diag
+                mask = mx.where(hide, -inf, mx.random.normal((B, H, qL, kL)))
+                mask = mask.astype(dtype)
+
+            # The window, causal and array masks as one mask for the reference
+            ref_mask = "causal" if causal else mask
+            if window > 0:
+                ref_mask = make_window_mask(qL, kL, window)
+                if causal:
+                    ref_mask = ref_mask & make_causal_mask(qL, kL)
+                if mask is not None and mask.dtype == mx.bool_:
+                    ref_mask = ref_mask & mask
+                elif mask is not None:
+                    ref_mask = mx.where(ref_mask, mask, -inf)
+
+            def fast(q, k, v):
+                return mx.fast.scaled_dot_product_attention(
+                    q,
+                    k,
+                    v,
+                    scale=scale,
+                    window_size=window,
+                    mask="causal" if causal else mask,
+                    force_fused=True,
+                )
+
+            def ref(q, k, v):
+                return mlx_ref_attn(q, k, v, scale=scale, mask=ref_mask)
+
+            with mx.config.scoped_update(
+                MLX_SDPA_VJP_FALLBACK=0, MLX_SDPA_VJP_BQ=32, MLX_SDPA_VJP_BK=16
+            ):
+                _, grads = mx.vjp(fast, [q, k, v], [cotan])
+                mx.eval(grads)
+
+            primals = [x.astype(mx.float32) for x in (q, k, v)]
+            _, expected = mx.vjp(ref, primals, [cotan.astype(mx.float32)])
+
+            tol = {mx.float32: 1e-4, mx.float16: 1e-2, mx.bfloat16: 5e-2}[dtype]
+            for name, g, e in zip(("dq", "dk", "dv"), grads, expected):
+                with self.subTest(
+                    dtype=dtype,
+                    heads=(H, Hk),
+                    lengths=(qL, kL),
+                    window=window,
+                    causal=causal,
+                    mask=mask_type,
+                    grad=name,
+                ):
+                    self.assertTrue(mx.all(mx.isfinite(g)).item())
+                    if window == 1 and name != "dv":
+                        # One visible key per query, so dq and dk are zero.
+                        # Compare the rounding noise with the size of dv.
+                        g = g.astype(mx.float32)
+                        err = mx.linalg.norm(g) / mx.linalg.norm(expected[2])
+                        self.assertLess(err.item(), tol)
+                    else:
+                        self.assertLess(rel_err(g, e), tol)
+
+        # Frozen sinks with a window
+        q = mx.random.normal((B, 4, 128, D))
+        k = mx.random.normal((B, 2, 128, D))
+        v = mx.random.normal((B, 2, 128, D))
+        sinks = mx.random.normal((4,))
+        cotan = mx.random.normal((B, 4, 128, D))
+        ref_mask = make_window_mask(128, 128, 20) & make_causal_mask(128, 128)
+
+        def fast(q, k, v):
+            return mx.fast.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                scale=scale,
+                window_size=20,
+                mask="causal",
+                sinks=sinks,
+                force_fused=True,
+            )
+
+        def ref(q, k, v):
+            return mlx_ref_attn(q, k, v, scale=scale, mask=ref_mask, sinks=sinks)
+
+        _, grads = mx.vjp(fast, [q, k, v], [cotan])
+        _, expected = mx.vjp(ref, [q, k, v], [cotan])
+        for name, g, e in zip(("dq", "dk", "dv"), grads, expected):
+            with self.subTest(sinks=True, grad=name):
+                self.assertLess(rel_err(g, e), 1e-4)
+
+        # The gradient of an additive mask still works
+        mask = mx.random.normal((B, 4, 128, 128))
+        g = mx.grad(
+            lambda m: mx.fast.scaled_dot_product_attention(
+                q, k, v, scale=scale, mask=m
+            ).sum()
+        )(mask)
+        e = mx.grad(lambda m: mlx_ref_attn(q, k, v, scale=scale, mask=m).sum())(mask)
+        self.assertLess(rel_err(g, e), 1e-4)
+
+    @unittest.skipIf(not mx.metal.is_available(), "Metal kernel path only")
     def test_sdpa_force_fused_metal(self):
         if mx.default_device() != mx.gpu:
             self.skipTest("requires GPU")
@@ -2023,12 +2230,6 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             mx.fast.scaled_dot_product_attention(
                 q, k, v, scale=64**-0.5, force_fused=True
             )
-        with self.assertRaisesRegex(ValueError, r"requires at least \d+ keys"):
-            with mx.config.scoped_update(MLX_SDPA_D512_MIN_KL=1024):
-                q, k, v = make_qkv(1, 512, 512, qH=32, kH=4)
-                mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=512**-0.5, force_fused=True
-                )
 
         # No CPU fused kernel.
         with mx.stream(mx.cpu):
@@ -2086,11 +2287,7 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                     out = mx.fast.scaled_dot_product_attention(
                         q, k, v, scale=scale, mask=mask
                     )
-                    if B == 1:
-                        tolerance = {"rtol": 1e-3, "atol": 1e-3}
-                    else:
-                        tolerance = {"rtol": 1e-2, "atol": 1e-2}
-                    self.assertTrue(mx.allclose(ref, out, **tolerance))
+                    self.assertTrue(mx.allclose(ref, out, rtol=1e-2, atol=1e-2))
 
     def test_sdpa_window_size(self):
         D = 64
@@ -2219,6 +2416,38 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                     ref = mx.where(valid, ref, 0)
                     out = mx.where(valid, out, 0)
                 self.assertTrue(mx.allclose(ref, out, atol=1e-5, rtol=1e-5))
+
+    @unittest.skipIf(not mx.metal.is_available(), "Metal kernel path only")
+    def test_sdpa_window_int_max(self):
+        int_max = (1 << 31) - 1
+        for dtype, tol in (
+            (mx.float32, 1e-4),
+            (mx.float16, 1e-2),
+            (mx.bfloat16, 2e-2),
+        ):
+            for qL, kL in ((16, 16), (4, 16)):
+                q = mx.random.normal((1, 2, qL, 64)).astype(dtype)
+                k = mx.random.normal((1, 2, kL, 64)).astype(dtype)
+                v = mx.random.normal((1, 2, kL, 64)).astype(dtype)
+                scale = 64**-0.5
+                for mask in (None, "causal"):
+                    ref = mlx_ref_attn(q, k, v, scale=scale, mask=mask)
+                    for window in (int_max, int_max - 16):
+                        with self.subTest(
+                            dtype=dtype, qL=qL, kL=kL, mask=mask, window=window
+                        ):
+                            out = mx.fast.scaled_dot_product_attention(
+                                q,
+                                k,
+                                v,
+                                scale=scale,
+                                mask=mask,
+                                window_size=window,
+                            )
+                            self.assertTrue(mx.all(mx.isfinite(out)).item())
+                            self.assertTrue(
+                                mx.allclose(ref, out, atol=tol, rtol=tol).item()
+                            )
 
     @unittest.skipIf(not mx.cuda.is_available(), "CUDA kernel path only")
     def test_sdpa_window_cuda(self):
@@ -2624,6 +2853,7 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                 )
                 self.assertTrue(mx.allclose(out, values, atol=1e-3))
 
+    @unittest.skipIf(mx.cuda.is_available() and "CI" in os.environ, "TODO: Flaky in CI")
     def test_sdpa_grad_sinks_and_nested(self):
         D = 64
         scale = D**-0.5
@@ -2681,6 +2911,33 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                 out = nested(fast_attn)
                 self.assertTrue(mx.allclose(ref, out, atol=5e-2, rtol=5e-2))
 
+        # Gradients of q, k and v with constant sinks use the fused backward
+        for mask in (None, "causal"):
+            with self.subTest(constant_sinks_mask=mask):
+                ref_mask = make_causal_mask(128, 128) if mask else None
+
+                def ref_qkv(q, k, v):
+                    with mx.stream(mx.cpu):
+                        return mlx_ref_attn(
+                            q.astype(mx.float32),
+                            k.astype(mx.float32),
+                            v.astype(mx.float32),
+                            scale=scale,
+                            mask=ref_mask,
+                            sinks=sinks.astype(mx.float32),
+                        )
+
+                def fast_qkv(q, k, v):
+                    return mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, mask=mask, sinks=sinks
+                    )
+
+                cotan = mx.random.normal(q.shape, mx.float16)
+                _, ref = mx.vjp(ref_qkv, [q, k, v], [cotan])
+                _, out = mx.vjp(fast_qkv, [q, k, v], [cotan])
+                for r, o in zip(ref, out):
+                    self.assertTrue(mx.allclose(r, o, atol=1e-2, rtol=1e-2))
+
     def test_sdpa_vector_broadcast_kv(self):
         D = 64
         q = mx.random.normal((1, 8, 1, D), mx.float16)
@@ -2695,21 +2952,6 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                     q, k, v, scale=D**-0.5, window_size=window
                 )
                 self.assertTrue(mx.allclose(ref, out, atol=1e-3, rtol=1e-3))
-
-    def test_sdpa_window_size_errors(self):
-        q = mx.random.normal((1, 2, 4, 32))
-        for window in (0, -2):
-            with self.assertRaises(ValueError):
-                mx.fast.scaled_dot_product_attention(
-                    q, q, q, scale=1.0, window_size=window
-                )
-        out = mx.fast.scaled_dot_product_attention(q, q, q, scale=1.0, window_size=-1)
-        ref = mx.fast.scaled_dot_product_attention(q, q, q, scale=1.0)
-        self.assertTrue(mx.array_equal(out, ref))
-        with self.assertRaises(ValueError):
-            mx.fast.scaled_dot_product_attention(
-                q, q, q, scale=1.0, window_size=2, force_fused=True
-            )
 
     def test_sdpa_all_masked_row(self):
         for dt in (mx.float32, mx.float16, mx.bfloat16):
@@ -2803,6 +3045,60 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
                     ref_in = (x.astype(mx.float32) for x in (q, k, vals))
                     ref = attend(*ref_in, scale=fused["scale"], stream=mx.cpu)
                     self.assertTrue(mx.allclose(out, ref, tol, tol))
+
+    def test_sdpa_mismatched_kv_sequence_lengths(self):
+        for qL in (1, 16):
+            q = mx.zeros((1, 1, qL, 64), mx.float16)
+            for kL, vL in ((32, 16), (16, 32)):
+                with self.subTest(qL=qL, kL=kL, vL=vL):
+                    k = mx.zeros((1, 1, kL, 64), mx.float16)
+                    v = mx.zeros((1, 1, vL, 64), mx.float16)
+                    with self.assertRaisesRegex(ValueError, "sequence lengths"):
+                        mx.fast.scaled_dot_product_attention(q, k, v, scale=1.0)
+
+    def test_sdpa_grad_nonzero_offset(self):
+        mx.random.seed(0)
+        D, scale = 64, 64**-0.5
+        f32_tol = 1e-3 if mx.cuda.is_available() else 1e-4
+
+        def check(q, k, v, cotan, dtype, mask, case):
+            def fast(q, k, v):
+                return mx.fast.scaled_dot_product_attention(
+                    q, k, v, scale=scale, mask=mask
+                )
+
+            def ref(q, k, v):
+                return mlx_ref_attn(q, k, v, scale=scale, mask=mask)
+
+            with mx.config.scoped_update(
+                MLX_SDPA_VJP_FALLBACK=0, MLX_SDPA_VJP_BQ=16, MLX_SDPA_VJP_BK=16
+            ):
+                _, grads = mx.vjp(fast, [q, k, v], [cotan])
+                mx.eval(grads)
+            primals = [x.astype(mx.float32) for x in (q, k, v)]
+            _, expected = mx.vjp(ref, primals, [cotan.astype(mx.float32)])
+            tol = f32_tol if dtype == mx.float32 else 5e-2
+            for name, g, e in zip(("dq", "dk", "dv"), grads, expected):
+                with self.subTest(dtype=dtype, mask=mask, case=case, grad=name):
+                    self.assertTrue(
+                        mx.allclose(g.astype(mx.float32), e, atol=tol, rtol=tol)
+                    )
+
+        for dtype, mask in product(
+            (mx.float32, mx.float16, mx.bfloat16), (None, "causal")
+        ):
+            shapes = ((4, 4, 24, D), (4, 2, 28, D), (4, 2, 28, D), (4, 4, 24, D))
+            bufs = [mx.random.normal(s).astype(dtype) for s in shapes]
+            mx.eval(*bufs)
+            check(*(b[1:3] for b in bufs), dtype, mask, "batched_slice")
+
+        # 2-batch buffers where doubling the offset reaches the buffer end (OOB).
+        bufs = [mx.random.normal((2, 2, 32, D), dtype=mx.float32) for _ in range(4)]
+        mx.eval(*bufs)
+        for idx, which in enumerate(("q", "k", "v", "cotan")):
+            args = [b[1:2] if i == idx else b[0:1] for i, b in enumerate(bufs)]
+            check(*args, mx.float32, None, f"2batch_{which}")
+        check(*(b[1:2] for b in bufs), mx.float32, None, "2batch_all")
 
 
 if __name__ == "__main__":

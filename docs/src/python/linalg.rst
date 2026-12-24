@@ -10,6 +10,7 @@ Linear Algebra
 
     inv
     tri_inv
+    matrix_power
     norm
     vector_norm
     matrix_norm
@@ -26,6 +27,7 @@ Linear Algebra
     eigh
     lu
     lu_factor
+    matrix_rank
     pinv
     slogdet
     solve

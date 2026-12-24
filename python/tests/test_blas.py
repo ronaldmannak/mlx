@@ -820,6 +820,23 @@ class TestBlas(mlx_tests.MLXTestCase):
                 self.assertListEqual(list(d_npy.shape), list(d_mlx.shape))
                 self.assertTrue(np.allclose(d_mlx, d_npy, atol=1e-5))
 
+            # Matrix times vector with a bias that changes along M
+            a_npy = np.random.normal(0.0, 1.0, (4, 32, 16)).astype(np.float32)
+            b_npy = np.random.normal(0.0, 1.0, (4, 16, 1)).astype(np.float32)
+            a_mlx = mx.array(a_npy)
+            b_mlx = mx.array(b_npy)
+            for c_shape in ((32, 1), (4, 32, 1)):
+                c_npy = np.random.normal(0.0, 1.0, c_shape).astype(np.float32)
+                d_npy = alpha * (a_npy @ b_npy) + beta * c_npy
+                d_mlx = mx.addmm(mx.array(c_npy), a_mlx, b_mlx, alpha, beta)
+                self.assertTrue(np.allclose(d_mlx, d_npy, atol=1e-4))
+
+            # Same with a transposed (non-contiguous) bias column
+            c_npy = np.random.normal(0.0, 1.0, (1, 32)).astype(np.float32)
+            d_npy = alpha * (a_npy[0] @ b_npy[0]) + beta * c_npy.T
+            d_mlx = mx.addmm(mx.array(c_npy).T, a_mlx[0], b_mlx[0], alpha, beta)
+            self.assertTrue(np.allclose(d_mlx, d_npy, atol=1e-4))
+
             # Matmul with vector and a long K, on a local generator to keep
             # the global numpy state for later tests
             rng = np.random.default_rng(0)
@@ -947,15 +964,8 @@ class TestBlas(mlx_tests.MLXTestCase):
                 out = mx.addmm(c, a, mx.swapaxes(b, -1, -2), 0.125, 0.0)
                 self.assertTrue(np.allclose(out.astype(mx.float32), 12800.0))
 
-    def test_thin_matmul(self):
-        if mx.default_device() == mx.cpu:
-            self.skipTest("requires GPU")
-
-        # few output columns or few rows with a transposed b takes the thin NAX
-        # kernel on Metal.
+    def _check_matmul_layouts(self, shapes, a_layouts=("n",)):
         np.random.seed(0)
-        shapes = [(2048, 64, 2048), (2049, 48, 300), (4100, 16, 1), (1025, 24, 63)]
-        shapes += [(20, 300, 1), (33, 1000, 999), (64, 2560, 128)]
         for M, N, K in shapes:
             scale = K**-0.5
             a_np = np.random.normal(0.0, scale, (M, K)).astype(np.float32)
@@ -965,13 +975,38 @@ class TestBlas(mlx_tests.MLXTestCase):
                 a, b, c = (mx.array(x).astype(dtype) for x in (a_np, b_np, c_np))
                 a_r, b_r, c_r = (np.array(x.astype(mx.float32)) for x in (a, b, c))
                 ref = a_r @ b_r.T
-                for layout, b_mx in (("nt", b.T), ("nn", mx.contiguous(b.T))):
-                    with self.subTest(shape=(M, N, K), dtype=str(dtype), layout=layout):
-                        out = (a @ b_mx).astype(mx.float32)
-                        self.assertTrue(np.allclose(out, ref, 1e-2, 0.05 * scale))
-                        out = mx.addmm(c, a, b_mx, 0.5, 2.0).astype(mx.float32)
-                        ref_c = 0.5 * ref + 2.0 * c_r
-                        self.assertTrue(np.allclose(out, ref_c, 1e-2, 0.125 * scale))
+                ref_c = 0.5 * ref + 2.0 * c_r
+                a_mx = {"n": a, "t": mx.contiguous(a.T).T}
+                b_mx = {"t": b.T, "n": mx.contiguous(b.T)}
+                for la in a_layouts:
+                    for lb in ("t", "n"):
+                        x, y = a_mx[la], b_mx[lb]
+                        with self.subTest(
+                            shape=(M, N, K), dtype=str(dtype), layout=la + lb
+                        ):
+                            out = (x @ y).astype(mx.float32)
+                            self.assertTrue(np.allclose(out, ref, 1e-2, 0.05 * scale))
+                            out = mx.addmm(c, x, y, 0.5, 2.0).astype(mx.float32)
+                            self.assertTrue(
+                                np.allclose(out, ref_c, 1e-2, 0.125 * scale)
+                            )
+
+    def test_thin_matmul(self):
+        if mx.default_device() == mx.cpu:
+            self.skipTest("requires GPU")
+
+        # few output columns or few rows with a transposed b takes the thin NAX
+        # kernel on Metal.
+        shapes = [(2048, 64, 2048), (2049, 48, 300), (4100, 16, 1), (1025, 24, 63)]
+        shapes += [(20, 300, 1), (33, 1000, 999), (64, 2560, 128)]
+        self._check_matmul_layouts(shapes)
+
+    def test_long_k_matmul(self):
+        if mx.default_device() == mx.cpu:
+            self.skipTest("requires GPU")
+
+        # Takes 128x128 NAX tiles on M5 Ultra, with M, N and K tails.
+        self._check_matmul_layouts([(4097, 4100, 8200)], a_layouts=("n", "t"))
 
     def test_matmul_large_output(self):
         if not mx.cuda.is_available() or mx.default_device() == mx.cpu:
@@ -2089,6 +2124,49 @@ class TestBlas(mlx_tests.MLXTestCase):
         c = mx.matmul(a, b)
         c_np = np.matmul(a, b)
         self.assertTrue(np.allclose(out, out_np))
+
+    def test_addmm_alpha_beta(self):
+        mx.random.seed(0)
+        dtypes = [
+            (mx.float32, 1e-3 if mx.cuda.is_available() else 1e-4),
+            (mx.float16, 1e-2),
+            (mx.bfloat16, 2e-2),
+        ]
+        # Cover regular, regular NAX, thin NAX, unaligned, and multi-dim batch
+        # Steel GEMM routes without entering split-K or gemv_wide.
+        cases = [
+            ((32, 32), (32, 32), (32, 32)),
+            ((128, 64), (64, 128), (128, 128)),
+            ((35, 33), (33, 37), (1, 37)),
+            ((2, 2, 32, 32), (2, 2, 32, 32), (2, 1, 1, 32)),
+        ]
+        for dtype, tol in dtypes:
+            for shape_a, shape_b, shape_c in cases:
+                scale = shape_a[-1] ** -0.5
+                a = mx.random.normal(shape_a, scale=scale, dtype=dtype)
+                b = mx.random.normal(shape_b, scale=scale, dtype=dtype)
+                c = mx.random.normal(shape_c, dtype=dtype) + 2.0
+                ab_ref = a.astype(mx.float32) @ b.astype(mx.float32)
+                c_ref = c.astype(mx.float32)
+                for alpha, beta in (
+                    (0.0, 1.0),
+                    (1.0, 0.0),
+                    (2.0, 0.0),
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ):
+                    with self.subTest(
+                        dtype=dtype, shape_a=shape_a, alpha=alpha, beta=beta
+                    ):
+                        out = mx.addmm(c, a, b, alpha=alpha, beta=beta)
+                        expected = (alpha * ab_ref + beta * c_ref).astype(dtype)
+                        self.assertTrue(mx.allclose(out, expected, rtol=tol, atol=tol))
+
+                # alpha=1.0, beta=0.0 must ignore NaNs in C.
+                with self.subTest(dtype=dtype, shape_a=shape_a, case="nan_c_beta_zero"):
+                    c_nan = mx.full(shape_c, float("nan"), dtype=dtype)
+                    out = mx.addmm(c_nan, a, b, alpha=1.0, beta=0.0)
+                    self.assertTrue(mx.allclose(out, a @ b, rtol=tol, atol=tol))
 
 
 if __name__ == "__main__":

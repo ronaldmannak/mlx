@@ -330,7 +330,7 @@ auto quantize_input(
       array(scales_shape, uint8, nullptr, {})};
   auto& compute_encoder = metal::get_command_encoder(s);
   for (auto& out : outputs) {
-    out.set_data(allocator::malloc(out.nbytes()));
+    out.set_data(compute_encoder.malloc(out.nbytes()));
     compute_encoder.add_temporary(out);
   }
   quantize_impl(inputs, outputs, mode, group_size, bits, false, s);
@@ -393,11 +393,9 @@ array quantize_dequantize_input(
   array x = ensure_row_contiguous(x_pre, d, s);
   // If x is a copy it should be donatable
   donate_x |= x.is_donatable();
+  auto& compute_encoder = metal::get_command_encoder(s);
   auto xhat =
-      donate_x ? x : array(allocator::malloc(x.nbytes()), x.shape(), x.dtype());
-  if (!donate_x) {
-    metal::get_command_encoder(s).add_temporary(xhat);
-  }
+      donate_x ? x : scratch_alloc(x.shape(), x.dtype(), compute_encoder);
   fp_quantize_dequantize(x, global_scale, xhat, mode, group_size, bits, d, s);
   return xhat;
 }
@@ -693,6 +691,10 @@ inline bool use_qmv_mma(
     }
   } else { // fp quantization
     if (nax) {
+      // qmv_nax has no fp8 kernels.
+      if (mode == QuantizationMode::Fp8) {
+        return false;
+      }
       // Below 2048, nvfp4 with few rows is faster on qmv_wide, which runs for
       // M < 8 or M * N < 16384.
       bool nvfp4_wide = (mode == QuantizationMode::Nvfp4) &&
@@ -882,9 +884,7 @@ void qvm_splitk(
     temp_shape.insert(temp_shape.begin(), 1);
   }
   temp_shape.insert(temp_shape.end() - 2, split_k);
-  array intermediate(temp_shape, x.dtype(), nullptr, {});
-  intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-  compute_encoder.add_temporary(intermediate);
+  array intermediate = scratch_alloc(temp_shape, x.dtype(), compute_encoder);
 
   std::string type_string = get_type_string(x.dtype());
   std::string kname;
@@ -1164,9 +1164,9 @@ std::pair<array, array> quantize_rows_int8(
   auto& compute_encoder = metal::get_command_encoder(s);
   int rows = ceildiv(M, row_align) * row_align;
   array x_q({rows, K}, int8, nullptr, {});
-  x_q.set_data(allocator::malloc(x_q.nbytes()));
+  x_q.set_data(compute_encoder.malloc(x_q.nbytes()));
   array x_s({rows, 2, K / group_size}, float32, nullptr, {});
-  x_s.set_data(allocator::malloc(x_s.nbytes()));
+  x_s.set_data(compute_encoder.malloc(x_s.nbytes()));
   compute_encoder.add_temporaries({x_q, x_s});
 
   std::string type_string = get_type_string(x.dtype());
@@ -1267,9 +1267,7 @@ void qmm_int_nax(
 
   int k_partition_size = K / split_k;
   int split_k_partition_stride = M * N;
-  array intermediate({split_k, M, N}, float32, nullptr, {});
-  intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-  compute_encoder.add_temporary(intermediate);
+  array intermediate = scratch_alloc({split_k, M, N}, float32, compute_encoder);
   compute_encoder.set_output_array(intermediate, 5);
   compute_encoder.set_bytes(k_partition_size, 9);
   compute_encoder.set_bytes(split_k_partition_stride, 10);
@@ -1416,8 +1414,8 @@ void qmm(
       (!global_scale || !biases) &&
       "qmm cannot have both biases and global scale");
 
-  bool has_nax_kernel =
-      metal::is_nax_available() && (transpose || mode == "affine");
+  bool has_nax_kernel = metal::is_nax_available() &&
+      (transpose || mode == "affine") && mode != "fp8";
   bool nax_aligned = (K % 64 == 0) && (transpose || N % 64 == 0);
   if (has_nax_kernel && nax_aligned &&
       (env::enable_tf32() || x.dtype() != float32)) {
@@ -1522,7 +1520,16 @@ void qmm(
   compute_encoder.dispatch_threadgroups(grid_dims, group_dims);
 }
 
-bool use_qmm_nax_splitk(const array& x, int M, int N, int K, int group_size) {
+bool use_qmm_nax_splitk(
+    const array& x,
+    int M,
+    int N,
+    int K,
+    const std::string& mode,
+    int group_size) {
+  if (mode == "fp8") {
+    return false;
+  }
   // Use split-k for transposed weights with aligned N and K.
   if (!metal::is_nax_available() ||
       (x.dtype() == float32 && !env::enable_tf32() || (N % 64 != 0) ||
@@ -1629,9 +1636,7 @@ void qmm_splitk_nax(
   int k_partition_size = K / split_k;
   int split_k_partition_stride = M * N;
 
-  array intermediate({split_k, M, N}, float32, nullptr, {});
-  intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-  compute_encoder.add_temporary(intermediate);
+  array intermediate = scratch_alloc({split_k, M, N}, float32, compute_encoder);
 
   std::string type_string = get_type_string(x.dtype());
   std::string kname;
@@ -1727,7 +1732,7 @@ void qmm_splitk(
     const Stream& s,
     const std::string& mode) {
   // The split-K NAX route.
-  if (use_qmm_nax_splitk(x, M, N, K, group_size)) {
+  if (use_qmm_nax_splitk(x, M, N, K, mode, group_size)) {
     return qmm_splitk_nax(
         x,
         w,
@@ -1789,9 +1794,7 @@ void qmm_splitk(
   // rounded to the output type only once, after they're summed, as in
   // steel_matmul_splitk.
   auto& compute_encoder = metal::get_command_encoder(s);
-  array intermediate({split_k, M, N}, float32, nullptr, {});
-  intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-  compute_encoder.add_temporary(intermediate);
+  array intermediate = scratch_alloc({split_k, M, N}, float32, compute_encoder);
 
   // Grid: (N_tiles, M_tiles, split_k)
   MTL::Size group_dims(32, 2, 2);
@@ -1886,7 +1889,7 @@ void gather_qmm(
     const Stream& s,
     const std::string& mode) {
   if (metal::is_nax_available() && transpose && (K % 64 == 0) &&
-      (env::enable_tf32() || x.dtype() != float32)) {
+      mode != "fp8" && (env::enable_tf32() || x.dtype() != float32)) {
     return gather_qmm_nax(
         /* const array& x = */ x,
         /* const array& w = */ w,
@@ -2270,7 +2273,7 @@ void gather_qmm_rhs(
     metal::Device& d,
     const Stream& s,
     const std::string& mode) {
-  if (metal::is_nax_available() &&
+  if (metal::is_nax_available() && mode != "fp8" &&
       (env::enable_tf32() || x_.dtype() != float32)) {
     return gather_qmm_rhs_nax(
         /* const array& x_ = */ x_,
@@ -2516,7 +2519,7 @@ void dispatch_qmm_t(
 
   // For mid rows use NAX qmm when output is large enough.
   if (non_batched && (M >= 8) && (M < vector_limit) && (M * N >= 16384) &&
-      use_qmm_nax_splitk(x, M, N, K, group_size)) {
+      use_qmm_nax_splitk(x, M, N, K, mode, group_size)) {
     qmm_splitk_nax(
         x,
         w,
@@ -2595,16 +2598,17 @@ void dispatch_qmm_t(
 void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto& s = stream();
   auto& d = metal::device(s.device);
+  auto& compute_encoder = metal::get_command_encoder(s);
 
   // Return 0s if x is empty
   if (inputs[0].size() == 0) {
     array zero = array(0, out.dtype());
     fill_gpu(zero, out, s);
-    metal::get_command_encoder(s).add_temporary(std::move(zero));
+    compute_encoder.add_temporary(std::move(zero));
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
   if (out.size() == 0) {
     return;
   }
@@ -2670,9 +2674,11 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
     return;
   }
 
-  // Run of the mill qvm
-  if (K < 1024) {
-    qvm(x,
+  // Qvm with large dimension so route to a split K kernel for more parallelism
+  // TODO: Fix qvm_splitk for fp8.
+  if (K >= 1024 && mode_ != QuantizationMode::Fp8) {
+    qvm_splitk(
+        x,
         w,
         scales,
         biases,
@@ -2689,9 +2695,8 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
     return;
   }
 
-  // Qvm with large dimension so route to a split K kernel for more parallelism
-  qvm_splitk(
-      x,
+  // Run of the mill qvm
+  qvm(x,
       w,
       scales,
       biases,
@@ -2705,22 +2710,22 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
       d,
       s,
       mode);
-  return;
 }
 
 void GatherQMM::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto& s = stream();
   auto& d = metal::device(s.device);
+  auto& compute_encoder = metal::get_command_encoder(s);
 
   // Return 0s if x is empty
   if (inputs[0].size() == 0) {
     array zero = array(0, out.dtype());
     fill_gpu(zero, out, s);
-    metal::get_command_encoder(s).add_temporary(std::move(zero));
+    compute_encoder.add_temporary(std::move(zero));
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
   if (out.size() == 0) {
     return;
   }
@@ -2843,7 +2848,7 @@ void QQMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
   const array& w_pre = inputs[1];
   auto mode = quantization_mode_to_string(mode_);
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(metal::get_command_encoder(stream()).malloc(out.nbytes()));
   if (out.size() == 0) {
     return;
   }
@@ -2947,7 +2952,7 @@ void GatherQQMM::eval_gpu(const std::vector<array>& inputs, array& out) {
   const array& rhs_indices = ensure_row_contiguous(inputs[3], d, s);
   auto mode = quantization_mode_to_string(mode_);
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(metal::get_command_encoder(stream()).malloc(out.nbytes()));
   if (out.size() == 0) {
     return;
   }
@@ -3066,8 +3071,9 @@ void GatherQQMM::eval_gpu(const std::vector<array>& inputs, array& out) {
 void fast::Quantize::eval_gpu(
     const std::vector<array>& inputs,
     std::vector<array>& outputs) {
+  auto& compute_encoder = metal::get_command_encoder(stream());
   for (auto& out : outputs) {
-    out.set_data(allocator::malloc(out.nbytes()));
+    out.set_data(compute_encoder.malloc(out.nbytes()));
   }
   quantize_impl(
       inputs, outputs, mode_, group_size_, bits_, dequantize_, stream());

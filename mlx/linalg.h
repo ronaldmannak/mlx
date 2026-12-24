@@ -92,10 +92,17 @@ MLX_API array inv(const array& a, StreamOrDevice s = {});
 MLX_API array
 tri_inv(const array& a, bool upper = false, StreamOrDevice s = {});
 
+MLX_API array matrix_power(const array& a, int n, StreamOrDevice s = {});
+
 MLX_API array
 cholesky(const array& a, bool upper = false, StreamOrDevice s = {});
 
 MLX_API array pinv(const array& a, StreamOrDevice s = {});
+
+MLX_API array matrix_rank(
+    const array& a,
+    const std::optional<array>& rtol = std::nullopt,
+    StreamOrDevice s = {});
 
 MLX_API array
 cholesky_inv(const array& a, bool upper = false, StreamOrDevice s = {});
