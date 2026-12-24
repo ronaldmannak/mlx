@@ -1033,6 +1033,8 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             (128, 128, 32, 2),
             (192, 128, 8, 4),
             (256, 256, 8, 1),
+            (512, 512, 4, 4),
+            (512, 512, 8, 1),
         ]
         tolerances = {mx.float32: 1e-4, mx.float16: 2e-3, mx.bfloat16: 2e-2}
         mx.random.seed(0)
@@ -1052,42 +1054,44 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             q32 = mx.random.normal((3, H, L, D))
             k32 = mx.random.normal((3, KH, N, D))
             v32 = mx.random.normal((3, KH, N, V))
-            for dtype, tol in tolerances.items():
-                msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
-                q, k, v = (x.astype(dtype) for x in (q32, k32, v32))
-                # force_fused fails instead of silently using the mask fallback.
-                fused = mx.fast.scaled_dot_product_attention(
-                    q,
-                    k,
-                    v,
-                    scale=scale,
-                    left_padding=pads,
-                    force_fused=True,
-                    stream=mx.gpu,
-                )
-                padded = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
-                )
-                masked = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, mask=mask, stream=mx.gpu
-                )
-                # The default dispatch picks the same vector kernel.
-                self.assertTrue(mx.array_equal(padded, fused).item(), msg)
-                self.assertTrue(
-                    mx.allclose(padded, masked, atol=tol, rtol=tol).item(), msg
-                )
-                # The row with one key attends only to it.
-                last = mx.repeat(v[1, :, -1], H // KH, axis=0)[:, None]
-                self.assertTrue(
-                    mx.allclose(padded[1], last, atol=tol, rtol=tol).item(), msg
-                )
+            # Use the vector kernels for head dimension 512 at every key length.
+            with mx.config.scoped_update(MLX_SDPA_D512_MIN_KL=0):
+                for dtype, tol in tolerances.items():
+                    msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
+                    q, k, v = (x.astype(dtype) for x in (q32, k32, v32))
+                    # force_fused fails instead of silently using the mask fallback.
+                    fused = mx.fast.scaled_dot_product_attention(
+                        q,
+                        k,
+                        v,
+                        scale=scale,
+                        left_padding=pads,
+                        force_fused=True,
+                        stream=mx.gpu,
+                    )
+                    padded = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
+                    )
+                    masked = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, mask=mask, stream=mx.gpu
+                    )
+                    # The default dispatch picks the same vector kernel.
+                    self.assertTrue(mx.array_equal(padded, fused).item(), msg)
+                    self.assertTrue(
+                        mx.allclose(padded, masked, atol=tol, rtol=tol).item(), msg
+                    )
+                    # The row with one key attends only to it.
+                    last = mx.repeat(v[1, :, -1], H // KH, axis=0)[:, None]
+                    self.assertTrue(
+                        mx.allclose(padded[1], last, atol=tol, rtol=tol).item(), msg
+                    )
 
     @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
     def test_sdpa_left_padding_mask_fallback_shapes(self):
         # Shapes that use the boolean mask built from the counts, so they must
         # match an explicit mask exactly. Head dimension 192 with matching
-        # values and head dimension 512 stay off the vector kernels; more than
-        # 8 queries use full attention.
+        # values and head dimension 512 (at this threshold) stay off the vector
+        # kernels; more than 8 queries use full attention.
         cases = [
             ((192, 192, 4, 2), 3),
             ((512, 512, 8, 1), 1),
@@ -1100,29 +1104,20 @@ class TestFastSDPA(mlx_tests.MLXTestCase):
             pads = mx.array([0, N - 1, N // 3])
             mask = mx.arange(N) >= pads[:, None, None, None]
             scale = 4 * D**-0.5
-            for dtype in (mx.float32, mx.bfloat16):
-                msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
-                q = mx.random.normal((3, H, L, D)).astype(dtype)
-                k = mx.random.normal((3, KH, N, D)).astype(dtype)
-                v = mx.random.normal((3, KH, N, V)).astype(dtype)
-                padded = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
-                )
-                masked = mx.fast.scaled_dot_product_attention(
-                    q, k, v, scale=scale, mask=mask, stream=mx.gpu
-                )
-                self.assertTrue(mx.array_equal(padded, masked).item(), msg)
-            if D == 512:
-                with self.assertRaisesRegex(ValueError, "force_fused"):
-                    mx.fast.scaled_dot_product_attention(
-                        q,
-                        k,
-                        v,
-                        scale=scale,
-                        left_padding=pads,
-                        force_fused=True,
-                        stream=mx.gpu,
+            # Keep head dimension 512 off the vector kernels at every key length.
+            with mx.config.scoped_update(MLX_SDPA_D512_MIN_KL=1 << 20):
+                for dtype in (mx.float32, mx.bfloat16):
+                    msg = f"{dtype} dims {D}/{V} heads {H}/{KH} keys {N} queries {L}"
+                    q = mx.random.normal((3, H, L, D)).astype(dtype)
+                    k = mx.random.normal((3, KH, N, D)).astype(dtype)
+                    v = mx.random.normal((3, KH, N, V)).astype(dtype)
+                    padded = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, left_padding=pads, stream=mx.gpu
                     )
+                    masked = mx.fast.scaled_dot_product_attention(
+                        q, k, v, scale=scale, mask=mask, stream=mx.gpu
+                    )
+                    self.assertTrue(mx.array_equal(padded, masked).item(), msg)
 
     @unittest.skipIf(not mx.is_available(mx.gpu), "too slow on CPU")
     @unittest.skipIf(mx.cuda.is_available() and "CI" in os.environ, "not enough memory")
