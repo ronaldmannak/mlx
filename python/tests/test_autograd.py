@@ -393,6 +393,18 @@ class TestAutograd(mlx_tests.MLXTestCase):
         with self.assertRaises(ValueError):
             mx.grad(fun)(mx.ones((2, 2)))
 
+    def test_full_grad(self):
+        grad = mx.grad(lambda x: mx.full((2, 3), x).sum())(mx.array(5.0))
+        self.assertEqual(grad.item(), 6.0)
+
+        x = mx.array([1.0, 2.0, 4.0])
+        cotan = mx.array([3.0, 5.0, 7.0])
+        for fun in (lambda x: mx.full((3,), x), lambda x: mx.full_like(cotan, x)):
+            _, (dout,) = mx.vjp(fun, [x], [cotan])
+            self.assertEqual(dout.tolist(), cotan.tolist())
+            _, (dout,) = mx.jvp(fun, [x], [cotan])
+            self.assertEqual(dout.tolist(), cotan.tolist())
+
     def test_grad_trees(self):
         def fun(x, y):
             return x * y
@@ -945,6 +957,29 @@ class TestAutograd(mlx_tests.MLXTestCase):
 
         grad = mx.grad(fun)(mx.array(1.0), mx.array(1.0))
         self.assertEqual(grad.item(), 1.0)
+
+    def test_power_grad_zero_exponent(self):
+        # x ** 0 is constant, also at x = 0
+        x = mx.array([0.0, 2.0, float("inf")])
+        y = mx.zeros(3)
+        grad = mx.grad(lambda x: (x**y).sum())(x)
+        self.assertEqual(grad.tolist(), [0.0, 0.0, 0.0])
+        _, (dout,) = mx.jvp(lambda x: x**y, [x], [mx.ones(3)])
+        self.assertEqual(dout.tolist(), [0.0, 0.0, 0.0])
+
+        # 1 / x overflows
+        grad = mx.grad(lambda x: x**0.0)(mx.array(1e-5, mx.float16))
+        self.assertEqual(grad.item(), 0.0)
+
+        # 1 + x + x^2 + x^3
+        x = mx.array([0.0, 2.0])
+        grad = mx.grad(lambda x: (x[:, None] ** mx.arange(4)).sum())(x)
+        self.assertTrue(mx.allclose(grad, mx.array([1.0, 17.0])))
+
+        # Second derivatives at x = 0
+        for y, expected in [(0.0, 0.0), (1.0, 0.0), (2.0, 2.0)]:
+            fun = mx.grad(lambda x: x**y)
+            self.assertEqual(mx.grad(fun)(mx.array(0.0)).item(), expected)
 
     def test_cumprod_grad(self):
         def fun(y):

@@ -11,6 +11,7 @@
 
 #include "mlx/linalg.h"
 #include "python/src/small_vector.h"
+#include "python/src/utils.h"
 
 namespace mx = mlx::core;
 namespace nb = nanobind;
@@ -244,8 +245,8 @@ void init_linalg(nb::module_& parent_module) {
           keepdims (bool, optional): If ``True``, the normed axes are left in
             the result as dimensions with size one. Default: ``False``.
           ord (int, float or str, optional): Order of the norm. Default: ``"fro"``.
-            The orders ``2``, ``-2`` and ``"nuc"`` use SVD and require a CPU
-            stream.
+            The orders ``2``, ``-2`` and ``"nuc"`` use :func:`svd` with
+            ``compute_uv=False``.
           stream (Stream, optional): Stream or device. Defaults to ``None``
             in which case the default stream of the default device is used.
 
@@ -310,6 +311,10 @@ void init_linalg(nb::module_& parent_module) {
         has more than two dimensions, the function iterates over all indices of the first
         a.ndim - 2 dimensions and for each combination SVD is applied to the last two indices.
 
+        Metal supports ``float32`` and ``complex64``. It returns NaNs for
+        matrices with non-finite entries or if the iteration fails to
+        converge. Use ``stream=mx.cpu`` for ``float64``.
+
         Args:
             a (array): Input array.
             compute_uv (bool, optional): If ``True``, return the ``U``, ``S``, and ``Vt`` components.
@@ -368,6 +373,34 @@ void init_linalg(nb::module_& parent_module) {
 
         Returns:
             array: ``ainv`` such that ``dot(a, ainv) = dot(ainv, a) = eye(a.shape[0])``
+      )pbdoc");
+  m.def(
+      "matrix_power",
+      &mx::linalg::matrix_power,
+      nb::arg(),
+      nb::arg(),
+      nb::kw_only(),
+      "stream"_a = nb::none(),
+      nb::sig(
+          "def matrix_power(a: array, n: int, /, *, stream: StreamOrDevice = None) -> array"),
+      R"pbdoc(
+        Raise a square matrix to an integer power.
+
+        This function supports arrays with at least 2 dimensions. When the input
+        has more than two dimensions, the power is computed for each matrix in
+        the last two dimensions of ``a``.
+
+        If ``n`` is ``0``, the result is the identity matrix. If ``n`` is
+        negative, the result is the inverse of ``a`` raised to ``-n``.
+
+        Args:
+            a (array): Input array.
+            n (int): The exponent.
+            stream (Stream, optional): Stream or device. Defaults to ``None``
+              in which case the default stream of the default device is used.
+
+        Returns:
+            array: ``a`` raised to the power ``n``.
       )pbdoc");
   m.def(
       "cholesky",
@@ -452,6 +485,9 @@ void init_linalg(nb::module_& parent_module) {
         singular-value decomposition. This function supports arrays with at least 2 dimensions.
         When the input has more than two dimensions, the inverse is computed for each
         matrix in the last two dimensions of ``a``.
+
+        Metal uses full ``float32`` precision even when TF32 is enabled.
+        Use ``stream=mx.cpu`` for ``float64``.
 
         Args:
             a (array): Input array.
@@ -874,6 +910,40 @@ void init_linalg(nb::module_& parent_module) {
 
         Returns:
             array: The sum of each selected diagonal.
+      )pbdoc");
+
+  m.def(
+      "matrix_rank",
+      [](const mx::array& a,
+         const std::optional<ScalarOrArray>& rtol,
+         mx::StreamOrDevice s) {
+        std::optional<mx::array> rtol_ = std::nullopt;
+        if (rtol) {
+          rtol_ = to_array(*rtol);
+        }
+        return mx::linalg::matrix_rank(a, rtol_, s);
+      },
+      nb::arg(),
+      nb::kw_only(),
+      "rtol"_a = nb::none(),
+      "stream"_a = nb::none(),
+      nb::sig(
+          "def matrix_rank(a: array, /, *, rtol: float | array | None = None, stream: StreamOrDevice = None) -> array"),
+      R"pbdoc(
+        Count the singular values of ``a`` above a relative tolerance.
+
+        The rank is the number of singular values greater than
+        ``rtol`` times the largest singular value of each matrix.
+
+        Args:
+            a (array): Input array with at least two dimensions.
+            rtol (float or array, optional): Relative tolerance. Must
+              broadcast against the batch shape of ``a``. Default:
+              ``max(M, N) * eps`` for an ``(M, N)`` matrix.
+            stream (Stream, optional): Stream or device.
+
+        Returns:
+            array: The rank of each matrix.
       )pbdoc");
 
   // Array API standard aliases (https://data-apis.org/array-api/latest/).

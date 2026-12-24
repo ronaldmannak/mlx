@@ -584,6 +584,17 @@ MLX_API array isclose(
     StreamOrDevice s = {});
 
 /**
+ * Returns a boolean array of the same shape as `a` that is true where the
+ * element of `a` is in `test_elements`, or false where it is not (inverted
+ * when `invert` is true).
+ */
+MLX_API array isin(
+    const array& a,
+    const array& test_elements,
+    bool invert = false,
+    StreamOrDevice s = {});
+
+/**
  * Reduces the input along the given axes. An output value is true
  * if all the corresponding inputs are true.
  */
@@ -630,6 +641,12 @@ inline array sum(const array& a, StreamOrDevice s = {}) {
 }
 
 /** Sums the elements of an array along the given axes. */
+MLX_API array
+sum(const array& a,
+    const std::vector<int>& axes,
+    bool keepdims,
+    Dtype dtype,
+    StreamOrDevice s = {});
 MLX_API array
 sum(const array& a,
     const std::vector<int>& axes,
@@ -747,6 +764,12 @@ inline array prod(const array& a, StreamOrDevice s = {}) {
 }
 
 /** The product of the elements of an array along the given axes. */
+MLX_API array prod(
+    const array& a,
+    const std::vector<int>& axes,
+    bool keepdims,
+    Dtype dtype,
+    StreamOrDevice s = {});
 MLX_API array prod(
     const array& a,
     const std::vector<int>& axes,
@@ -1107,6 +1130,9 @@ MLX_API array arctan(const array& a, StreamOrDevice s = {});
 
 /** Inverse tangent of the ratio of two arrays */
 MLX_API array arctan2(const array& a, const array& b, StreamOrDevice s = {});
+
+/** Element-wise hypotenuse of two arrays */
+MLX_API array hypot(const array& a, const array& b, StreamOrDevice s = {});
 
 /** Hyperbolic Sine of the elements of an array */
 MLX_API array sinh(const array& a, StreamOrDevice s = {});

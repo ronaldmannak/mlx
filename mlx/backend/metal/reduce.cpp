@@ -376,9 +376,7 @@ void all_reduce_dispatch(
     }
 
     // Allocate an intermediate tensor to hold results if needed
-    array intermediate({n_rows}, out_type, nullptr, {});
-    intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-    compute_encoder.add_temporary(intermediate);
+    array intermediate = scratch_alloc({n_rows}, out_type, compute_encoder);
 
     // 1st pass
     size_t row_size = (in_size + n_rows - 1) / n_rows;
@@ -660,9 +658,8 @@ void strided_reduce_longcolumn(
   intermediate_shape.push_back(outer_blocks);
   intermediate_shape.insert(
       intermediate_shape.end(), out.shape().begin(), out.shape().end());
-  array intermediate(std::move(intermediate_shape), out_type, nullptr, {});
-  intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-  compute_encoder.add_temporary(intermediate);
+  array intermediate =
+      scratch_alloc(intermediate_shape, out_type, compute_encoder);
 
   // Prepare the arguments for the kernel
   args.reduce_shape.push_back(args.reduction_size);
@@ -833,9 +830,8 @@ void strided_reduce_2pass(
   intermediate_shape.push_back(32);
   intermediate_shape.insert(
       intermediate_shape.end(), out.shape().begin(), out.shape().end());
-  array intermediate(std::move(intermediate_shape), out_type, nullptr, {});
-  intermediate.set_data(allocator::malloc(intermediate.nbytes()));
-  compute_encoder.add_temporary(intermediate);
+  array intermediate =
+      scratch_alloc(intermediate_shape, out_type, compute_encoder);
 
   // Prepare the arguments for the kernel
   args.reduce_shape.push_back(args.reduction_size);
@@ -987,7 +983,9 @@ void Reduce::eval_gpu(const std::vector<array>& inputs, array& out) {
   // Minimum of 4 bytes since we use size 4 structs for all reduce
   // and metal will complain o/w
   size_t min_bytes = std::max(out.nbytes(), 4ul);
-  out.set_data(allocator::malloc(min_bytes));
+  auto& s = stream();
+  auto& compute_encoder = metal::get_command_encoder(s);
+  out.set_data(compute_encoder.malloc(min_bytes));
   std::string op_name;
   switch (reduce_type_) {
     case Reduce::And:
@@ -1011,9 +1009,7 @@ void Reduce::eval_gpu(const std::vector<array>& inputs, array& out) {
   }
 
   // Initialize output
-  auto& s = stream();
   auto& d = metal::device(s.device);
-  auto& compute_encoder = metal::get_command_encoder(s);
 
   // Reduce
   if (in.size() > 0) {

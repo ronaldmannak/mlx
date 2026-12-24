@@ -215,7 +215,16 @@ void steel_matmul_regular_axpby_nax(
     bm = 64;
     wm = 2;
   } else if (devc == 'd') {
-    if (N > M) {
+    if (K >= 8192 && std::min(M, N) >= 1024 && int64_t(M) * N >= 4096 * 4096 &&
+        a.dtype() != float32) {
+      // Faster for 16-bit types with long K and large outputs.
+      bm = 128;
+      bn = 128;
+      bk = 256;
+
+      wm = 4;
+      wn = 4;
+    } else if (N > M) {
       bm = 128;
       bn = 64;
 
@@ -246,7 +255,7 @@ void steel_matmul_regular_axpby_nax(
       "_wm", wm, "_wn", wn); // clang-format on
 
   const bool has_batch = (batch_shape.size() > 1);
-  const bool use_out_source = CHECK_AB && (alpha != 0.0f || beta != 1.0f);
+  const bool use_out_source = CHECK_AB && (alpha != 1.0f || beta != 0.0f);
   const bool do_axpby = use_out_source && (alpha != 1.0f || beta != 1.0f);
   const bool align_M = (M % bm) == 0;
   const bool align_N = (N % bn) == 0;
@@ -420,7 +429,7 @@ void steel_matmul_regular_axpby(
       "_wm", wm, "_wn", wn); // clang-format on
 
   const bool has_batch = (batch_shape.size() > 1);
-  const bool use_out_source = CHECK_AB && (alpha != 0.0f || beta != 1.0f);
+  const bool use_out_source = CHECK_AB && (alpha != 1.0f || beta != 0.0f);
   const bool do_axpby = use_out_source && (alpha != 1.0f || beta != 1.0f);
   const bool align_M = (M % bm) == 0;
   const bool align_N = (N % bn) == 0;
@@ -571,12 +580,13 @@ void steel_gemm_splitk_axpby(
   int gemm_k_iterations = (K / bk) / split_k_partitions;
   int split_k_partition_size = gemm_k_iterations * bk;
 
+  auto& compute_encoder = metal::get_command_encoder(s);
   array C_split(
       {split_k_partitions, M, N},
       issubdtype(out.dtype(), complexfloating) ? complex64 : float32,
       nullptr,
       {});
-  C_split.set_data(allocator::malloc(C_split.nbytes()));
+  C_split.set_data(compute_encoder.malloc(C_split.nbytes()));
   copies.push_back(C_split);
 
   bool mn_aligned = M % bm == 0 && N % bn == 0;
@@ -598,7 +608,6 @@ void steel_gemm_splitk_axpby(
       "_K_", (k_aligned ? 't' : 'n'), "aligned"); // clang-format on
 
   // Encode and dispatch gemm kernel
-  auto& compute_encoder = metal::get_command_encoder(s);
   auto kernel = get_steel_gemm_splitk_kernel(
       /* metal::Device& d = */ d,
       /* const std::string& kernel_name = */ kname,
@@ -771,8 +780,9 @@ void steel_gemm_splitk_axpby_nax(
   const int bk_iters_per_partition = split_k_partition_size / bk;
   const int split_k_partition_stride = M * N;
 
+  auto& compute_encoder = metal::get_command_encoder(s);
   array C_split({split_k_partitions, M, N}, float32, nullptr, {});
-  C_split.set_data(allocator::malloc(C_split.nbytes()));
+  C_split.set_data(compute_encoder.malloc(C_split.nbytes()));
   copies.push_back(C_split);
 
   const bool align_M = (M % bm) == 0;
@@ -809,7 +819,6 @@ void steel_gemm_splitk_axpby_nax(
       "_align_N_", (align_N ? 't' : 'n'),
       "_align_K_", (align_K ? 't' : 'n')); // clang-format on
 
-  auto& compute_encoder = metal::get_command_encoder(s);
   auto kernel = get_steel_gemm_splitk_nax_kernel(
       /* metal::Device& d = */ d,
       /* const std::string& kernel_name = */ base_name,
@@ -942,6 +951,7 @@ void steel_matmul_axpby(
     bool transpose_a,
     bool transpose_b,
     std::vector<array>& copies,
+    bool allow_tf32,
     Shape batch_shape /* = {} */,
     Strides A_batch_stride /* = {} */,
     Strides B_batch_stride /* = {} */,
@@ -1001,7 +1011,7 @@ void steel_matmul_axpby(
   int64_t matrix_size = static_cast<int64_t>(M) * N;
   bool use_nax = metal::is_nax_available() &&
       !issubdtype(a.dtype(), complexfloating) &&
-      (env::enable_tf32() || a.dtype() != float32);
+      (a.dtype() != float32 || (allow_tf32 && env::enable_tf32()));
   char devc = d.get_architecture().back();
   int min_tmn_threshold = (devc == 's' || devc == 'd') ? 2048 : 1024;
 
@@ -1042,7 +1052,7 @@ void steel_matmul_axpby(
         "steel_gemm_thin_nax_n", (transpose_b ? 't' : 'n'),
         '_', type_to_name(out),
         "_um2_un2_sm1_sn", sn, "_ks", ks); // clang-format on
-    bool use_out_source = CHECK_AB && (alpha != 0.0f || beta != 1.0f);
+    bool use_out_source = CHECK_AB && (alpha != 1.0f || beta != 0.0f);
     bool do_axpby = use_out_source && (alpha != 1.0f || beta != 1.0f);
     bool align_M = M % 32 == 0, align_N = N % (32 * sn) == 0;
     bool align_K = K % 64 == 0;
@@ -1227,7 +1237,7 @@ void dot_product(
   int blocks = (threads + thread_group_size - 1) / thread_group_size;
 
   array partials({blocks}, float32, nullptr, {});
-  partials.set_data(allocator::malloc(partials.nbytes()));
+  partials.set_data(compute_encoder.malloc(partials.nbytes()));
   copies.push_back(partials);
   compute_encoder.set_compute_pipeline_state(kernel);
   compute_encoder.set_input_array(a, 0);
@@ -1239,7 +1249,7 @@ void dot_product(
       MTL::Size(thread_group_size, 1, 1));
 
   array tempResult(out.shape(), float32, nullptr, {});
-  tempResult.set_data(allocator::malloc(tempResult.nbytes()));
+  tempResult.set_data(compute_encoder.malloc(tempResult.nbytes()));
   copies.push_back(tempResult);
   all_reduce_dispatch(partials, tempResult, "sum", compute_encoder, d, s);
   copy_gpu(tempResult, out, CopyType::Scalar, s);
@@ -1405,7 +1415,7 @@ void gemv_axbpy(
 
     compute_encoder.set_vector_bytes(C_batch_stride, 13);
 
-    int bias_stride = c.strides()[c.ndim() - 1];
+    int bias_stride = c.strides()[c.ndim() - (is_b_matrix ? 1 : 2)];
     compute_encoder.set_bytes(bias_stride, 14);
   }
 
@@ -1646,7 +1656,7 @@ void Matmul::eval_gpu(const std::vector<array>& inputs, array& out) {
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
 
   /////////////////////////////////////////////////////////////////////////////
   // Init checks and prep
@@ -1762,7 +1772,8 @@ void Matmul::eval_gpu(const std::vector<array>& inputs, array& out) {
       /* std::vector<array>& copies = */ copies,
       /* Shape batch_shape = */ std::move(batch_shape),
       /* Strides A_batch_stride = */ std::move(A_batch_stride),
-      /* Strides B_batch_stride = */ std::move(B_batch_stride));
+      /* Strides B_batch_stride = */ std::move(B_batch_stride),
+      /* bool allow_tf32 = */ allow_tf32_);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1776,15 +1787,16 @@ void AddMM::eval_gpu(const std::vector<array>& inputs, array& out) {
         "[matmul] Does not yet support non-floating point types.");
   }
 
+  auto& s = stream();
+  auto& compute_encoder = metal::get_command_encoder(s);
+
   // Return 0s if either input is empty
   if (out.size() == 0) {
-    out.set_data(allocator::malloc(out.nbytes()));
+    out.set_data(compute_encoder.malloc(out.nbytes()));
     return;
   }
 
-  auto& s = stream();
   auto& d = metal::device(s.device);
-  auto& compute_encoder = metal::get_command_encoder(s);
 
   // Handle empty matrix case (K=0)
   if (inputs[0].shape(-1) == 0) {
@@ -1803,7 +1815,7 @@ void AddMM::eval_gpu(const std::vector<array>& inputs, array& out) {
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
 
   auto& a_pre = inputs[0];
   auto& b_pre = inputs[1];
@@ -1923,6 +1935,7 @@ void AddMM::eval_gpu(const std::vector<array>& inputs, array& out) {
       /* bool transpose_a = */ transpose_a,
       /* bool transpose_b = */ transpose_b,
       /* std::vector<array>& copies = */ copies,
+      /* bool allow_tf32 = */ true,
       /* Shape batch_shape = */ batch_shape,
       /* Strides A_batch_stride = */ A_batch_stride,
       /* Strides B_batch_stride = */ B_batch_stride,
@@ -1956,7 +1969,7 @@ void BlockMaskedMM::eval_gpu(const std::vector<array>& inputs, array& out) {
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
 
   /////////////////////////////////////////////////////////////////////////////
   // Init checks and prep
@@ -2127,7 +2140,6 @@ void BlockMaskedMM::eval_gpu(const std::vector<array>& inputs, array& out) {
         tn,
         contiguous_kernel);
 
-    auto& compute_encoder = metal::get_command_encoder(s);
     compute_encoder.set_compute_pipeline_state(kernel);
 
     int n_tgp = (out_vector_len + n_out_per_tgp - 1) / n_out_per_tgp;
@@ -2338,9 +2350,9 @@ array gather_mm_offsets(
     int M,
     metal::Device& d,
     const Stream& s) {
-  array offsets({num_groups}, int32, nullptr, {});
-  offsets.set_data(allocator::malloc(offsets.nbytes()));
   auto& compute_encoder = metal::get_command_encoder(s);
+  array offsets({num_groups}, int32, nullptr, {});
+  offsets.set_data(compute_encoder.malloc(offsets.nbytes()));
   auto kernel = d.get_kernel("gather_mm_offsets");
   compute_encoder.set_compute_pipeline_state(kernel);
   compute_encoder.set_input_array(indices, 0);
@@ -3022,7 +3034,7 @@ void GatherMM::eval_gpu(const std::vector<array>& inputs, array& out) {
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
 
   // Extract shapes from inputs.
   int M = a.shape(-2);
@@ -3224,6 +3236,7 @@ void segmented_mm(
 void SegmentedMM::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto& s = stream();
   auto& d = metal::device(s.device);
+  auto& compute_encoder = metal::get_command_encoder(s);
 
   auto& a = inputs[0];
   auto& b = inputs[1];
@@ -3238,11 +3251,11 @@ void SegmentedMM::eval_gpu(const std::vector<array>& inputs, array& out) {
   if (a.size() == 0 || b.size() == 0) {
     array zero = array(0, a.dtype());
     fill_gpu(zero, out, s);
-    metal::get_command_encoder(s).add_temporary(std::move(zero));
+    compute_encoder.add_temporary(std::move(zero));
     return;
   }
 
-  out.set_data(allocator::malloc(out.nbytes()));
+  out.set_data(compute_encoder.malloc(out.nbytes()));
 
   // Extract shapes from inputs.
   int M = a.shape(-2);

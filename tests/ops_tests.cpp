@@ -1128,6 +1128,31 @@ TEST_CASE("test is close") {
   }
 }
 
+TEST_CASE("test isin") {
+  {
+    array a({1, 2, 3, 4});
+    array test({2, 4});
+    CHECK(array_equal(isin(a, test), array({false, true, false, true}))
+              .item<bool>());
+    CHECK(array_equal(isin(a, test, true), array({true, false, true, false}))
+              .item<bool>());
+  }
+  {
+    // Keeps the shape of the first argument; test_elements is flattened.
+    array a({1, 2, 3, 4}, {2, 2});
+    array test({3, 1}, {2, 1});
+    CHECK(array_equal(isin(a, test), array({true, false, true, false}, {2, 2}))
+              .item<bool>());
+  }
+  {
+    // An empty test set matches nothing.
+    array a({1, 2, 3});
+    array test({});
+    CHECK(
+        array_equal(isin(a, test), array({false, false, false})).item<bool>());
+  }
+}
+
 TEST_CASE("test reduction ops") {
   // Check shapes and throws correctly
   {
@@ -1220,6 +1245,12 @@ TEST_CASE("test reduction ops") {
     x = array({1.0f, 1.0f, 1.0f, 2.0f, 2.0f, 2.0f}, {2, 3});
     CHECK(array_equal(sum(x, 0), full({3}, 3.0f)).item<bool>());
     CHECK(array_equal(sum(x, 1), array({3.0f, 6.0f}, {2})).item<bool>());
+  }
+
+  {
+    auto x = array({1.5f, 2.5f, 3.5f, 4.5f}, {2, 2});
+    CHECK_EQ(sum(x, {0, 1}, false, int32).item<int>(), 10);
+    CHECK_EQ(prod(x, {0, 1}, false, uint8).dtype(), uint8);
   }
 
   // Test unsigned sum

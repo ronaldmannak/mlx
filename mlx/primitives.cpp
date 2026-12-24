@@ -14,6 +14,7 @@
 #include "mlx/fft.h"
 #include "mlx/linalg.h"
 #include "mlx/ops.h"
+#include "mlx/ops_impl.h"
 #include "mlx/primitives.h"
 #include "mlx/utils.h"
 
@@ -862,6 +863,27 @@ std::vector<array> AsStrided::jvp(
   assert(primals.size() == 1);
 
   return {as_strided(tangents[0], shape_, strides_, offset_, stream())};
+}
+
+std::pair<std::vector<array>, std::vector<int>> AsStrided::vmap(
+    const std::vector<array>& inputs,
+    const std::vector<int>& axes) {
+  assert(inputs.size() == 1);
+  assert(axes.size() == 1);
+
+  // as_strided reads the input as row contiguous, so with the batch axis
+  // first, batch b of a (B, 4, 5) input starts b * 20 elements in.
+  auto in = moveaxis(inputs[0], axes[0], 0, stream());
+  int64_t batch_stride = std::accumulate(
+      in.shape().begin() + 1,
+      in.shape().end(),
+      int64_t(1),
+      std::multiplies<int64_t>());
+  auto shape = shape_;
+  auto strides = strides_;
+  shape.insert(shape.begin(), in.shape(0));
+  strides.insert(strides.begin(), batch_stride);
+  return {{as_strided(in, shape, strides, offset_, stream())}, {0}};
 }
 
 bool AsStrided::is_equivalent(const Primitive& other) const {
@@ -2561,7 +2583,7 @@ std::vector<array> Full::vjp(
     const std::vector<array>&) {
   assert(primals.size() == 1);
   assert(argnums.size() == 1);
-  return {multiply(cotangents[0], primals[0], stream())};
+  return cotangents;
 }
 
 std::vector<array> Full::jvp(
@@ -2818,6 +2840,55 @@ std::vector<array> GreaterEqual::jvp(
     const std::vector<int>& argnums) {
   auto shape = broadcast_shapes(primals[0].shape(), primals[1].shape());
   return {zeros(shape, tangents[0].dtype(), stream())};
+}
+
+std::vector<array> Hypot::vjp(
+    const std::vector<array>& primals,
+    const std::vector<array>& cotangents,
+    const std::vector<int>& argnums,
+    const std::vector<array>& outputs) {
+  assert(primals.size() == 2);
+  assert(cotangents.size() == 1);
+  assert(outputs.size() == 1);
+
+  const auto& s = stream();
+  const array& h = outputs[0];
+  const array& dy = cotangents[0];
+
+  std::vector<array> grads;
+  grads.reserve(argnums.size());
+  for (auto arg : argnums) {
+    grads.emplace_back(multiply(divide(primals[arg], h, s), dy, s));
+  }
+  return grads;
+}
+
+std::vector<array> Hypot::jvp(
+    const std::vector<array>& primals,
+    const std::vector<array>& tangents,
+    const std::vector<int>& argnums) {
+  assert(primals.size() == 2);
+  assert(tangents.size() == argnums.size());
+
+  const auto& s = stream();
+  auto h = hypot(primals[0], primals[1], s);
+  auto jvp_fun = [&](int i) {
+    return multiply(divide(primals[argnums[i]], h, s), tangents[i], s);
+  };
+  auto out = jvp_fun(0);
+  if (argnums.size() > 1) {
+    out = add(out, jvp_fun(1), s);
+  }
+  return {out};
+}
+
+std::pair<std::vector<array>, std::vector<int>> Hypot::vmap(
+    const std::vector<array>& inputs,
+    const std::vector<int>& axes) {
+  assert(inputs.size() == 2);
+  assert(axes.size() == 2);
+  auto [a, b, to_ax] = vmap_binary_op(inputs, axes, stream());
+  return {{hypot(a, b, stream())}, {to_ax}};
 }
 
 std::vector<array> Imag::vjp(
@@ -3219,7 +3290,11 @@ std::pair<std::vector<array>, std::vector<int>> Matmul::vmap(
   };
   auto a = maybe_move_ax(inputs[0], axes[0]);
   auto b = maybe_move_ax(inputs[1], axes[1]);
-  return {{matmul(a, b, stream())}, {0}};
+  return {{matmul(a, b, allow_tf32_, stream())}, {0}};
+}
+
+bool Matmul::is_equivalent(const Primitive& other) const {
+  return allow_tf32_ == static_cast<const Matmul&>(other).allow_tf32_;
 }
 
 std::vector<Shape> Matmul::output_shapes(const std::vector<array>& inputs) {
@@ -3608,13 +3683,14 @@ std::vector<array> Power::vjp(
   std::vector<array> vjps;
   for (auto arg : argnums) {
     if (arg == 0) {
-      vjps.push_back(multiply(
-          power(
-              primals[0],
-              subtract(primals[1], array(1, primals[0].dtype()), stream()),
-              stream()),
+      // x ** 0 is constant. Use 0 as the exponent to get 0 and not inf * 0.
+      auto exp = where(
+          equal(primals[1], array(0, primals[1].dtype()), stream()),
           primals[1],
-          stream()));
+          subtract(primals[1], array(1, primals[0].dtype()), stream()),
+          stream());
+      vjps.push_back(
+          multiply(power(primals[0], exp, stream()), primals[1], stream()));
     } else {
       auto& exp = outputs[0];
       auto exp_vjp = multiply(log(primals[0], stream()), outputs[0], stream());
@@ -3662,6 +3738,8 @@ std::string quantization_mode_to_string(QuantizationMode mode) {
       return "mxfp4";
     case QuantizationMode::Mxfp8:
       return "mxfp8";
+    case QuantizationMode::Fp8:
+      return "fp8";
     case QuantizationMode::Nvfp4:
     default:
       return "nvfp4";
@@ -3679,6 +3757,8 @@ QuantizationMode string_to_quantization_mode(
     return QuantizationMode::Mxfp8;
   } else if (mode == "nvfp4") {
     return QuantizationMode::Nvfp4;
+  } else if (mode == "fp8") {
+    return QuantizationMode::Fp8;
   }
   std::string msg;
   if (!tag.empty()) {
