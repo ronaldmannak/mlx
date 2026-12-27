@@ -805,6 +805,18 @@ class TestQuantized(mlx_tests.MLXTestCase):
                     (y_q.astype(mx.float32) - y_hat).abs().max().item(), tol
                 )
 
+    @unittest.skipIf(mx.cuda.is_available(), "fp8 block quantization NYI on CUDA")
+    def test_qmm_fp8_few_rows(self):
+        # At both ends of the qmv_nax range, block FP8 needs a fallback.
+        N = K = 1024
+        w_q = mx.to_fp8(mx.ones((N, K))).view(mx.uint32)
+        scales = mx.ones((N // 128, K // 128))
+        for M, dtype in product([6, 16], [mx.float16, mx.bfloat16]):
+            with self.subTest(M=M, dtype=dtype):
+                x = mx.ones((M, K), dtype)
+                y = mx.quantized_matmul(x, w_q, scales, mode="fp8")
+                self.assertTrue(mx.array_equal(y, mx.full((M, N), K, dtype)).item())
+
     def test_qmm_large_dims(self):
         # Regression test for an int16 overflow in the NAX qmm kernels:
         # the per-simdgroup edge sizes were computed as
