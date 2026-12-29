@@ -276,8 +276,10 @@ class MetalWarmup {
   };
 
   static State& state() {
-    static State value;
-    return value;
+    // Scheduler threads can still call current() during static destruction.
+    // Keep the state alive for the same lifetime as the Metal device.
+    static auto* value = new State;
+    return *value;
   }
 
   MetalWarmup(Device& d, const std::string& key, bool recording)
