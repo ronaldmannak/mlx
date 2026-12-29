@@ -234,6 +234,7 @@ class MLX_API Device {
   }
 
  private:
+  friend class MetalWarmup;
   NS::SharedPtr<MTL::Library> build_library_(
       const std::string& source_string,
       const fast::CompileOptions& compile_options = {});

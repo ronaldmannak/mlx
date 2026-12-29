@@ -8,6 +8,20 @@ namespace mlx::core {
 
 namespace metal {
 
+bool begin_warmup_recording(const std::string&) noexcept {
+  return false;
+}
+
+WarmupProfile finish_warmup_recording() noexcept {
+  return {};
+}
+
+bool start_warmup(const std::string&, const WarmupProfile&, unsigned) noexcept {
+  return false;
+}
+
+void stop_warmup() noexcept {}
+
 bool is_available() {
   return false;
 }

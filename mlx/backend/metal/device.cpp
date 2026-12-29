@@ -21,6 +21,7 @@
 #include "mlx/backend/metal/event.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/backend/metal/utils.h"
+#include "mlx/backend/metal/warmup.h"
 #include "mlx/utils.h"
 
 namespace std {
@@ -825,6 +826,30 @@ Device::Device() : device_(load_device()), residency_sets_(device_.get()) {
   }
 }
 
+bool begin_warmup_recording(const std::string& key) noexcept {
+  return MetalWarmup::start(key, nullptr, 1);
+}
+
+WarmupProfile finish_warmup_recording() noexcept {
+  return MetalWarmup::finish(true);
+}
+
+bool start_warmup(
+    const std::string& key,
+    const WarmupProfile& profile,
+    unsigned workers) noexcept {
+  try {
+    return config::get("MLX_METAL_RUNTIME_COMPILE", 1) &&
+        MetalWarmup::start(key, &profile, workers);
+  } catch (...) {
+    return false;
+  }
+}
+
+void stop_warmup() noexcept {
+  MetalWarmup::finish(false);
+}
+
 Device::~Device() = default;
 
 MTL::Library* Device::get_library(
@@ -1018,14 +1043,27 @@ MTL::Library* Device::get_library(
         " is not loaded and runtime compilation is disabled.");
   }
 
-  auto mtl_lib = build_library_(builder(), compile_options);
+  auto source = builder();
+  auto warm = MetalWarmup::current(*this);
+  auto mtl_lib = warm ? warm->lookup(name, compile_options.serialize(), source)
+                      : NS::SharedPtr<MTL::Library>{};
+  if (!mtl_lib) {
+    mtl_lib = build_library_(source, compile_options);
+    if (warm) {
+      warm->record(name, compile_options.serialize(), source, mtl_lib);
+    }
+  }
   library_map_.insert({name, mtl_lib});
   return mtl_lib.get();
 }
 
 void Device::clear_library(const std::string& name) {
   std::unique_lock wlock(library_mtx_);
+  if (auto warm = MetalWarmup::current(*this)) {
+    warm->invalidate(name);
+  }
   if (auto it = library_map_.find(name); it != library_map_.end()) {
+    std::unique_lock kernel_lock(kernel_mtx_);
     library_kernels_.erase(it->second.get());
     library_map_.erase(it);
   }
@@ -1061,6 +1099,16 @@ MTL::ComputePipelineState* Device::get_kernel_(
   }
 
   auto pool = new_scoped_memory_pool();
+
+  if (linked_functions.empty()) {
+    if (auto warm = MetalWarmup::current(*this)) {
+      if (auto prepared =
+              warm->pipeline(mtl_lib, base_name, hash_name, func_consts)) {
+        kernel_map_.insert({hash_name, prepared});
+        return prepared.get();
+      }
+    }
+  }
 
   // Pull kernel from library
   auto mtl_function = get_function_(base_name, hash_name, func_consts, mtl_lib);

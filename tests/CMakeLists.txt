@@ -16,7 +16,7 @@ if(MLX_BUILD_CUDA)
 endif()
 
 if(MLX_BUILD_METAL)
-  list(APPEND GPU_TEST_SOURCES residency_tests.cpp)
+  list(APPEND GPU_TEST_SOURCES residency_tests.cpp warmup_tests.cpp)
 endif()
 
 if(TARGET jaccl)
@@ -65,6 +65,13 @@ doctest_discover_tests(tests)
 add_test(NAME tests COMMAND tests)
 
 if(MLX_BUILD_METAL)
+  add_executable(warmup_exit_tests warmup_exit_tests.cpp)
+  target_link_libraries(warmup_exit_tests PRIVATE mlx)
+  target_compile_options(warmup_exit_tests PRIVATE ${SANITIZER_COMPILE_FLAGS})
+  target_link_options(warmup_exit_tests PRIVATE ${SANITIZER_LINK_FLAGS})
+  add_test(NAME warmup_exit_tests COMMAND warmup_exit_tests)
+  set_tests_properties(warmup_exit_tests PROPERTIES TIMEOUT 30)
+
   add_executable(alloc_failure_tests alloc_failure_tests.cpp)
   target_link_libraries(alloc_failure_tests PRIVATE mlx doctest)
   target_compile_options(alloc_failure_tests PRIVATE ${SANITIZER_COMPILE_FLAGS})
