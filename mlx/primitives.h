@@ -665,6 +665,8 @@ class MLX_API Compiled : public Primitive {
   std::vector<Shape> output_shapes(const std::vector<array>& inputs) override;
   bool is_equivalent(const Primitive& other) const override;
 
+  friend std::string compiled_metal_source(const Compiled&);
+
   std::string lib_name() const {
     return kernel_lib_;
   }

@@ -60,6 +60,117 @@ inline std::string make_op(typename T::ReduceType r, const std::string& dt) {
   }
 }
 
+MTL::ComputePipelineState* get_gather_front_kernel(
+    metal::Device& d,
+    Dtype out,
+    Dtype indices,
+    bool large,
+    int work_per_thread) {
+  std::string kernel_name = fmt::format(
+      "gather_front{0}_{1}_{2}_{3}",
+      type_to_name(out),
+      type_to_name(indices),
+      large ? "int64_t" : "int",
+      work_per_thread);
+  std::string lib_name = kernel_name;
+
+  auto lib = d.get_library(lib_name, [&]() {
+    std::string kernel_source = metal::utils();
+    kernel_source += metal::gather_front();
+    kernel_source += get_template_definition(
+        kernel_name,
+        "gather_front",
+        get_type_string(out),
+        get_type_string(indices),
+        large ? "int64_t" : "int",
+        work_per_thread);
+
+    return kernel_source;
+  });
+
+  return d.get_kernel(kernel_name, lib);
+}
+
+MTL::ComputePipelineState* get_gather_kernel(
+    metal::Device& d,
+    Dtype out,
+    Dtype indices,
+    bool large,
+    int nidx,
+    int idx_ndim) {
+  auto idx_type_name = nidx ? type_to_name(indices) : "";
+  std::string kernel_name = fmt::format(
+      "gather{0}{1}_{2}_{3}_{4}",
+      type_to_name(out),
+      idx_type_name,
+      nidx,
+      idx_ndim,
+      large ? "int64_t" : "int");
+  std::string lib_name = kernel_name;
+
+  auto lib = d.get_library(lib_name, [&]() {
+    std::string kernel_source = metal::utils();
+    kernel_source += metal::gather();
+    std::string out_type_str = get_type_string(out);
+    std::string idx_type_str = nidx ? get_type_string(indices) : "bool";
+    auto [idx_args, idx_arr] = make_index_args(idx_type_str, nidx);
+
+    // Index dimension specializations
+    kernel_source += fmt::format(
+        gather_kernels,
+        type_to_name(out) + idx_type_name,
+        out_type_str,
+        idx_type_str,
+        nidx,
+        idx_args,
+        idx_arr,
+        idx_ndim,
+        large ? "int64_t" : "int");
+    return kernel_source;
+  });
+
+  return d.get_kernel(kernel_name, lib);
+}
+
+MTL::ComputePipelineState* get_gather_axis_kernel(
+    metal::Device& d,
+    Dtype out,
+    Dtype idx,
+    bool large,
+    bool src_contiguous,
+    bool idx_contiguous) {
+  std::string kernel_name = fmt::format(
+      "gather_axis{0}{1}_{2}",
+      type_to_name(out),
+      type_to_name(idx),
+      large ? "int64_t" : "int");
+  std::string lib_name = kernel_name;
+  kernel_name += src_contiguous ? "c" : "nc";
+  kernel_name += idx_contiguous ? "c" : "nc";
+
+  auto lib = d.get_library(lib_name, [&]() {
+    std::string kernel_source = metal::utils();
+    kernel_source += metal::gather_axis();
+    std::string out_type_str = get_type_string(out);
+    std::string idx_type_str = get_type_string(idx);
+    for (int i = 0; i < 4; ++i) {
+      bool sc = i & 1;
+      bool ic = i & 2;
+      kernel_source += get_template_definition(
+          lib_name + (sc ? "c" : "nc") + (ic ? "c" : "nc"),
+          "gather_axis",
+          out_type_str,
+          idx_type_str,
+          large ? "int64_t" : "int",
+          sc ? "true" : "false",
+          ic ? "true" : "false");
+    }
+    return kernel_source;
+  });
+
+  return d.get_kernel(kernel_name, lib);
+}
+
 void Gather::eval_gpu(const std::vector<array>& inputs, array& out) {
   auto& src = inputs[0];
   int nidx = inputs.size() - 1;
@@ -93,36 +204,13 @@ void Gather::eval_gpu(const std::vector<array>& inputs, array& out) {
   bool large_out = out.size() > INT32_MAX;
   bool large = large_index || large_src || large_out;
 
-  std::string idx_type_name = nidx ? type_to_name(inputs[1]) : "";
-
   if (src.flags().row_contiguous && nidx == 1 && axes_[0] == 0 &&
       slice_sizes_[0] == 1 && inputs[1].flags().row_contiguous &&
       slice_size == src.strides()[0]) {
     int work_per_thread = (slice_size > 8 && src.dtype().size() < 4) ? 2 : 1;
     auto& indices = inputs[1];
-    std::string kernel_name = fmt::format(
-        "gather_front{0}_{1}_{2}_{3}",
-        type_to_name(out),
-        idx_type_name,
-        large ? "int64_t" : "int",
-        work_per_thread);
-    std::string lib_name = kernel_name;
-
-    auto lib = d.get_library(lib_name, [&]() {
-      std::string kernel_source = metal::utils();
-      kernel_source += metal::gather_front();
-      kernel_source += get_template_definition(
-          kernel_name,
-          "gather_front",
-          get_type_string(out.dtype()),
-          get_type_string(indices.dtype()),
-          large ? "int64_t" : "int",
-          work_per_thread);
-
-      return kernel_source;
-    });
-
-    auto kernel = d.get_kernel(kernel_name, lib);
+    auto kernel = get_gather_front_kernel(
+        d, out.dtype(), indices.dtype(), large, work_per_thread);
     compute_encoder.set_compute_pipeline_state(kernel);
 
     size_t dim_x = (slice_size + work_per_thread - 1) / work_per_thread;
@@ -143,38 +231,8 @@ void Gather::eval_gpu(const std::vector<array>& inputs, array& out) {
   int idx_ndim = nidx ? inputs[1].ndim() : 0;
   size_t ndim = src.ndim();
 
-  std::string kernel_name = fmt::format(
-      "gather{0}{1}_{2}_{3}_{4}",
-      type_to_name(out),
-      idx_type_name,
-      nidx,
-      idx_ndim,
-      large ? "int64_t" : "int");
-  std::string lib_name = kernel_name;
-
-  auto lib = d.get_library(lib_name, [&]() {
-    std::string kernel_source = metal::utils();
-    kernel_source += metal::gather();
-    std::string out_type_str = get_type_string(out.dtype());
-    std::string idx_type_str =
-        nidx ? get_type_string(inputs[1].dtype()) : "bool";
-    auto [idx_args, idx_arr] = make_index_args(idx_type_str, nidx);
-
-    // Index dimension specializations
-    kernel_source += fmt::format(
-        gather_kernels,
-        type_to_name(out) + idx_type_name,
-        out_type_str,
-        idx_type_str,
-        nidx,
-        idx_args,
-        idx_arr,
-        idx_ndim,
-        large ? "int64_t" : "int");
-    return kernel_source;
-  });
-
-  auto kernel = d.get_kernel(kernel_name, lib);
+  auto kernel = get_gather_kernel(
+      d, out.dtype(), nidx ? inputs[1].dtype() : bool_, large, nidx, idx_ndim);
   compute_encoder.set_compute_pipeline_state(kernel);
 
   // Launch 3D grid of threads
@@ -441,36 +499,13 @@ void GatherAxis::eval_gpu(const std::vector<array>& inputs, array& out) {
 
   bool large = exceeds_int32(idx) || exceeds_int32(src);
 
-  std::string kernel_name = fmt::format(
-      "gather_axis{0}{1}_{2}",
-      type_to_name(out),
-      type_to_name(idx),
-      large ? "int64_t" : "int");
-  std::string lib_name = kernel_name;
-  kernel_name += src.flags().row_contiguous ? "c" : "nc";
-  kernel_name += idx.flags().row_contiguous ? "c" : "nc";
-
-  auto lib = d.get_library(lib_name, [&]() {
-    std::string kernel_source = metal::utils();
-    kernel_source += metal::gather_axis();
-    std::string out_type_str = get_type_string(out.dtype());
-    std::string idx_type_str = get_type_string(idx.dtype());
-    for (int i = 0; i < 4; ++i) {
-      bool sc = i & 1;
-      bool ic = i & 2;
-      kernel_source += get_template_definition(
-          lib_name + (sc ? "c" : "nc") + (ic ? "c" : "nc"),
-          "gather_axis",
-          out_type_str,
-          idx_type_str,
-          large ? "int64_t" : "int",
-          sc ? "true" : "false",
-          ic ? "true" : "false");
-    }
-    return kernel_source;
-  });
-
-  auto kernel = d.get_kernel(kernel_name, lib);
+  auto kernel = get_gather_axis_kernel(
+      d,
+      out.dtype(),
+      idx.dtype(),
+      large,
+      src.flags().row_contiguous,
+      idx.flags().row_contiguous);
   compute_encoder.set_compute_pipeline_state(kernel);
 
   // Grid [size post, index size, size pre]

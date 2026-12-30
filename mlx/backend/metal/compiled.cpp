@@ -254,6 +254,110 @@ inline void build_kernel(
   }
 }
 
+// Share source generation with compile-only callers. No buffers or commands.
+std::string compiled_metal_source(const Compiled& op) {
+  const auto& inputs_ = op.inputs_;
+  const auto& outputs_ = op.outputs_;
+  const auto& tape_ = op.tape_;
+  const auto& is_constant_ = op.is_constant_;
+  const auto& kernel_lib_ = op.kernel_lib_;
+  int work_per_thread = get_work_per_thread(outputs_[0].dtype());
+  std::string kernel = metal::utils();
+  concatenate(
+      kernel, metal::unary_ops(), metal::binary_ops(), metal::ternary_ops());
+  build_kernel(
+      kernel,
+      kernel_lib_ + "_contiguous",
+      inputs_,
+      outputs_,
+      tape_,
+      is_constant_,
+      /* contiguous = */ true,
+      /* ndim = */ 0,
+      /* dynamic_dims = */ false,
+      /* use_big_index = */ false,
+      /* work_per_thread = */ 1);
+  if (work_per_thread > 1) {
+    build_kernel(
+        kernel,
+        kernel_lib_ + "_contiguous_n",
+        inputs_,
+        outputs_,
+        tape_,
+        is_constant_,
+        /* contiguous = */ true,
+        /* ndim = */ 0,
+        /* dynamic_dims = */ false,
+        /* use_big_index = */ false,
+        /* work_per_thread = */ work_per_thread);
+  }
+  build_kernel(
+      kernel,
+      kernel_lib_ + "_contiguous_large",
+      inputs_,
+      outputs_,
+      tape_,
+      is_constant_,
+      /* contiguous = */ true,
+      /* ndim = */ 0,
+      /* dynamic_dims = */ false,
+      /* use_big_index = */ true,
+      /* work_per_thread = */ work_per_thread);
+  for (int i = 1; i < 8; i++) {
+    build_kernel(
+        kernel,
+        kernel_lib_ + "_strided_" + std::to_string(i),
+        inputs_,
+        outputs_,
+        tape_,
+        is_constant_,
+        /* contiguous = */ false,
+        /* ndim = */ i,
+        /* dynamic_dims = */ false,
+        /* use_big_index = */ false,
+        /* work_per_thread = */ i > 3 ? 2 : 1);
+    // Generate int64_t index variant for all ndim, including ndim=1.
+    // Negative strides force large mode even for small arrays.
+    build_kernel(
+        kernel,
+        kernel_lib_ + "_strided_" + std::to_string(i) + "_large",
+        inputs_,
+        outputs_,
+        tape_,
+        is_constant_,
+        /* contiguous = */ false,
+        /* ndim = */ i,
+        /* dynamic_dims = */ false,
+        /* use_big_index = */ true,
+        /* work_per_thread = */ i > 3 ? 4 : 1);
+  }
+  build_kernel(
+      kernel,
+      kernel_lib_ + "_strided_dynamic",
+      inputs_,
+      outputs_,
+      tape_,
+      is_constant_,
+      /* contiguous = */ false,
+      /* ndim = */ 0,
+      /* dynamic_dims = */ true,
+      /* use_big_index = */ false,
+      /* work_per_thread = */ 2);
+  build_kernel(
+      kernel,
+      kernel_lib_ + "_strided_dynamic_large",
+      inputs_,
+      outputs_,
+      tape_,
+      is_constant_,
+      /* contiguous = */ false,
+      /* ndim = */ 0,
+      /* dynamic_dims = */ true,
+      /* use_big_index = */ true,
+      /* work_per_thread = */ 4);
+  return kernel;
+}
+
 void Compiled::eval_gpu(
     const std::vector<array>& inputs,
     std::vector<array>& outputs) {
@@ -268,103 +372,8 @@ void Compiled::eval_gpu(
   // Get the kernel if someone else built it already
   auto& s = stream();
   auto& d = metal::device(s.device);
-  auto lib = d.get_library(kernel_lib_, [&]() {
-    int work_per_thread = get_work_per_thread(outputs_[0].dtype());
-    std::string kernel = metal::utils();
-    concatenate(
-        kernel, metal::unary_ops(), metal::binary_ops(), metal::ternary_ops());
-    build_kernel(
-        kernel,
-        kernel_lib_ + "_contiguous",
-        inputs_,
-        outputs_,
-        tape_,
-        is_constant_,
-        /* contiguous = */ true,
-        /* ndim = */ 0,
-        /* dynamic_dims = */ false,
-        /* use_big_index = */ false,
-        /* work_per_thread = */ 1);
-    if (work_per_thread > 1) {
-      build_kernel(
-          kernel,
-          kernel_lib_ + "_contiguous_n",
-          inputs_,
-          outputs_,
-          tape_,
-          is_constant_,
-          /* contiguous = */ true,
-          /* ndim = */ 0,
-          /* dynamic_dims = */ false,
-          /* use_big_index = */ false,
-          /* work_per_thread = */ work_per_thread);
-    }
-    build_kernel(
-        kernel,
-        kernel_lib_ + "_contiguous_large",
-        inputs_,
-        outputs_,
-        tape_,
-        is_constant_,
-        /* contiguous = */ true,
-        /* ndim = */ 0,
-        /* dynamic_dims = */ false,
-        /* use_big_index = */ true,
-        /* work_per_thread = */ work_per_thread);
-    for (int i = 1; i < 8; i++) {
-      build_kernel(
-          kernel,
-          kernel_lib_ + "_strided_" + std::to_string(i),
-          inputs_,
-          outputs_,
-          tape_,
-          is_constant_,
-          /* contiguous = */ false,
-          /* ndim = */ i,
-          /* dynamic_dims = */ false,
-          /* use_big_index = */ false,
-          /* work_per_thread = */ i > 3 ? 2 : 1);
-      // Generate int64_t index variant for all ndim, including ndim=1.
-      // Negative strides force large mode even for small arrays.
-      build_kernel(
-          kernel,
-          kernel_lib_ + "_strided_" + std::to_string(i) + "_large",
-          inputs_,
-          outputs_,
-          tape_,
-          is_constant_,
-          /* contiguous = */ false,
-          /* ndim = */ i,
-          /* dynamic_dims = */ false,
-          /* use_big_index = */ true,
-          /* work_per_thread = */ i > 3 ? 4 : 1);
-    }
-    build_kernel(
-        kernel,
-        kernel_lib_ + "_strided_dynamic",
-        inputs_,
-        outputs_,
-        tape_,
-        is_constant_,
-        /* contiguous = */ false,
-        /* ndim = */ 0,
-        /* dynamic_dims = */ true,
-        /* use_big_index = */ false,
-        /* work_per_thread = */ 2);
-    build_kernel(
-        kernel,
-        kernel_lib_ + "_strided_dynamic_large",
-        inputs_,
-        outputs_,
-        tape_,
-        is_constant_,
-        /* contiguous = */ false,
-        /* ndim = */ 0,
-        /* dynamic_dims = */ true,
-        /* use_big_index = */ true,
-        /* work_per_thread = */ 4);
-    return kernel;
-  });
+  auto lib = d.get_library(
+      kernel_lib_, [&]() { return compiled_metal_source(*this); });
 
   // Collapse contiguous dims to route to a faster kernel if possible. Also
   // handle all broadcasting.
