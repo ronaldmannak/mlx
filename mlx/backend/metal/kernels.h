@@ -9,6 +9,29 @@
 
 namespace mlx::core {
 
+MTL::ComputePipelineState* get_gather_front_kernel(
+    metal::Device& d,
+    Dtype out,
+    Dtype indices,
+    bool large,
+    int work_per_thread);
+
+MTL::ComputePipelineState* get_gather_kernel(
+    metal::Device& d,
+    Dtype out,
+    Dtype indices,
+    bool large,
+    int nidx,
+    int idx_ndim);
+
+MTL::ComputePipelineState* get_gather_axis_kernel(
+    metal::Device& d,
+    Dtype out,
+    Dtype idx,
+    bool large,
+    bool src_contiguous,
+    bool idx_contiguous);
+
 MTL::ComputePipelineState* get_arange_kernel(
     metal::Device& d,
     const std::string& kernel_name,
